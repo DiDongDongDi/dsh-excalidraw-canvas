@@ -9,7 +9,28 @@ import { CaptureUpdateAction, Excalidraw, exportToBlob, exportToSvg } from '@exc
 import { canvasApi } from './api.js'
 import { reportToHost } from './report.js'
 import { applyEdit, buildDiagram, imageElements, mergeDiagram } from './diagram.js'
-import { CanvasIcon, DownloadIcon, FitIcon, ImageIcon, MaximizeIcon, PlusIcon, ReloadIcon, SendIcon } from './icons.jsx'
+import { mergeScenes, pickSavedAppState } from '../shared/scene-merge.js'
+import {
+  nextThemePreference,
+  onThemePreferenceStored,
+  readThemePreference,
+  resolveCanvasDark,
+  storeThemePreference,
+  toggleLightDark,
+} from './theme-preference.js'
+import {
+  CanvasIcon,
+  DownloadIcon,
+  FitIcon,
+  ImageIcon,
+  MaximizeIcon,
+  MoonIcon,
+  PlusIcon,
+  ReloadIcon,
+  SendIcon,
+  SunIcon,
+  ThemeAutoIcon,
+} from './icons.jsx'
 
 /**
  * Take the canvas element fullscreen, or leave it.
@@ -412,9 +433,102 @@ function sceneOf(api) {
     appState: {
       viewBackgroundColor: appState.viewBackgroundColor,
       gridSize: appState.gridSize ?? null,
+      ...pickSavedAppState(appState),
     },
     files: api.getFiles?.() ?? {},
   }
+}
+
+/** Detect editable image document format (`excalidraw.png` / `excalidraw.svg` / `excalidraw`). */
+function formatOfTarget(target) {
+  const raw = String(target?.path ?? target?.name ?? '').toLowerCase()
+  if (raw.endsWith('.excalidraw.png')) return 'excalidraw.png'
+  if (raw.endsWith('.excalidraw.svg')) return 'excalidraw.svg'
+  return 'excalidraw'
+}
+
+/**
+ * Everything that belongs to a selection, given the ids the user actually clicked.
+ *
+ * Two things are implied by a selection and are separate elements in the scene:
+ * a container's label (a `text` element pointing back through `containerId`
+ * and sharing the container's `groupIds`) and a connector whose two ends are
+ * both selected. Selecting a grouped shape happens to include them because the
+ * group selects every member, so without this a picture of two labelled boxes
+ * comes out with the labels missing as soon as the group is dissolved.
+ * @param all - every element on the canvas.
+ * @param ids - the selected ids.
+ * @returns the elements to render.
+ */
+function selectionElements(all, ids) {
+  const wanted = new Set(ids)
+  for (const element of all) {
+    if (element.type === 'text' && element.containerId !== undefined && ids.has(element.containerId)) {
+      wanted.add(element.id)
+    }
+  }
+  for (const element of all) {
+    if (element.type !== 'arrow' && element.type !== 'line') continue
+    const from = element.startBinding?.elementId
+    const to = element.endBinding?.elementId
+    if (from !== undefined && to !== undefined && ids.has(from) && ids.has(to)) wanted.add(element.id)
+  }
+  return all.filter(element => !element.isDeleted && wanted.has(element.id))
+}
+
+/**
+ * Render the active Excalidraw scene (or current selection) to a Blob.
+ *
+ * Kept at module scope so both `flushOnce` (for `.excalidraw.png`/`.excalidraw.svg`
+ * autosave) and toolbar export/download share the exact same rendering path
+ * without hook ordering entanglement.
+ */
+async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelection = true, embedScene = false) {
+  if (api === null) return null
+  const multiplier = Math.min(4, Math.max(1, Math.round(scale)))
+  const all = api.getSceneElements()
+  const selected = honourSelection ? Object.keys(api.getAppState()?.selectedElementIds ?? {}) : []
+  let elements = all
+  let scoped = false
+  if (selected.length > 0) {
+    const picked = selectionElements(all, new Set(selected))
+    if (picked.length > 0) {
+      elements = picked
+      scoped = true
+    }
+  }
+  const editablePng = format === 'excalidraw.png'
+  const editableSvg = format === 'excalidraw.svg'
+  const embed = embedScene === true || editablePng || editableSvg
+  const isSvg = format === 'svg' || editableSvg
+  // JPEG has no alpha channel; embedded editable images also look best with a solid backdrop.
+  const opaque = format === 'jpg' || format === 'jpeg'
+  const options = {
+    elements,
+    appState: {
+      ...api.getAppState(),
+      exportBackground: opaque || embed,
+      ...(opaque ? { viewBackgroundColor: '#ffffff' } : {}),
+      exportWithDarkMode: false,
+      exportEmbedScene: embed,
+      exportScale: multiplier,
+    },
+    files: api.getFiles(),
+    exportPadding: EXPORT_PADDING,
+  }
+  const blob = isSvg
+    ? new Blob([(await exportToSvg(options)).outerHTML], { type: 'image/svg+xml' })
+    : await exportToBlob({
+      ...options,
+      mimeType: opaque ? 'image/jpeg' : 'image/png',
+      ...(opaque ? { quality: 0.92 } : {}),
+      getDimensions: (width, height) => ({
+        width: Math.round(width * multiplier),
+        height: Math.round(height * multiplier),
+        scale: multiplier,
+      }),
+    })
+  return { blob, scoped }
 }
 
 /**
@@ -589,6 +703,8 @@ function renderPanel(props) {
 
   const apiRef = useRef(null)
   const revRef = useRef('0:0')
+  const baseSceneRef = useRef(null)
+  const docFormatRef = useRef('excalidraw')
   const dirtyRef = useRef(null)
   const savedRef = useRef('')
   const stampRef = useRef(-1)
@@ -599,7 +715,9 @@ function renderPanel(props) {
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
 
-  const [theme, setTheme] = useState(() => detectDark())
+  const [hostDark, setHostDark] = useState(() => detectDark())
+  const [themePref, setThemePref] = useState(() => readThemePreference())
+  const theme = resolveCanvasDark(themePref, hostDark)
   const [inventory, setInventory] = useState({ canvases: [], pending: {} })
   /** The canvas this browser showed last time, kept as a hint only. */
   const storedCanvasRef = useRef('')
@@ -660,9 +778,40 @@ function renderPanel(props) {
   // Follow the application theme, because the theme service publishes no
   // subscription and Excalidraw needs a concrete light/dark value.
   useEffect(() => {
-    const observer = new MutationObserver(() => setTheme(detectDark()))
+    const observer = new MutationObserver(() => setHostDark(detectDark()))
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] })
     return () => observer.disconnect()
+  }, [])
+
+  // Keep canvas theme preference synchronized across open tabs.
+  useEffect(() => onThemePreferenceStored(setThemePref), [])
+
+  // Shift+Alt+D flips canvas light/dark theme without changing export appearance.
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (!event.shiftKey || !event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.code !== 'KeyD' && event.key?.toLowerCase() !== 'd') return
+      const active = document.activeElement
+      if (active instanceof HTMLElement && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
+        return
+      }
+      event.preventDefault()
+      setThemePref(previous => {
+        const next = toggleLightDark(previous, hostDark)
+        storeThemePreference(next)
+        return next
+      })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [hostDark])
+
+  const cycleTheme = useCallback(() => {
+    setThemePref(previous => {
+      const next = nextThemePreference(previous)
+      storeThemePreference(next)
+      return next
+    })
   }, [])
 
   /**
@@ -688,6 +837,8 @@ function renderPanel(props) {
         : { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [], files: {} }
       setScene(loaded)
       revRef.current = payload.rev
+      baseSceneRef.current = loaded
+      docFormatRef.current = payload.format ?? formatOfTarget(next)
       savedRef.current = fingerprint(loaded.elements, loaded.appState?.viewBackgroundColor)
       stampRef.current = sceneStamp(loaded.elements ?? [], loaded.appState?.viewBackgroundColor)
       if (dirtyRef.current?.key !== key) dirtyRef.current = null
@@ -804,9 +955,16 @@ function renderPanel(props) {
       // base for its current canvas; any other writer still shows up as a 409.
       const current = payload.key === latestRef.current.canvas
       const baseRev = current && revRef.current !== '' ? revRef.current : payload.rev
-      const result = await canvasApi.save(payload.target, payload.scene, baseRev, sessionRef.current)
+      const docFormat = current ? docFormatRef.current : formatOfTarget(payload.target)
+      let imageBase64
+      if (current && apiRef.current !== null && (docFormat === 'excalidraw.png' || docFormat === 'excalidraw.svg')) {
+        const rendered = await renderSceneBlob(apiRef.current, docFormat, EXPORT_SCALE, false, true)
+        if (rendered !== null) imageBase64 = await base64Of(rendered.blob)
+      }
+      const result = await canvasApi.save(payload.target, payload.scene, baseRev, sessionRef.current, false, imageBase64)
       if (current) {
         revRef.current = result.rev
+        baseSceneRef.current = payload.scene
         savedRef.current = fingerprint(payload.scene.elements, payload.scene.appState?.viewBackgroundColor)
         stampRef.current = sceneStamp(payload.scene.elements ?? [], payload.scene.appState?.viewBackgroundColor)
         setStatus(dirtyRef.current === null ? 'saved' : 'saving')
@@ -816,10 +974,48 @@ function renderPanel(props) {
     } catch (error) {
       if (error.status === 409) {
         const currentRev = error.payload?.rev
+        const current = payload.key === latestRef.current.canvas
         if (attempt === 0 && typeof currentRev === 'string' && currentRev === revRef.current) {
           // The file holds the revision this panel just wrote; rebase and retry.
           dirtyRef.current = { ...payload, rev: currentRev }
           return flushOnce(1)
+        }
+        // Element-level three-way merge when disk changed underneath local edits:
+        // keep user-modified elements and adopt external additions/updates.
+        const outsideScene = error.payload?.scene
+        const baseScene = baseSceneRef.current
+        if (attempt === 0 && current && outsideScene && baseScene !== null && typeof currentRev === 'string') {
+          const merged = mergeScenes(baseScene, outsideScene, payload.scene)
+          if (merged.ok) {
+            const api = apiRef.current
+            if (api !== null) {
+              const incomingFiles = Object.values(outsideScene.files ?? {}).filter(file => file?.id && file?.dataURL)
+              if (incomingFiles.length > 0 && typeof api.addFiles === 'function') {
+                api.addFiles(incomingFiles)
+              }
+              suppressRef.current = true
+              try {
+                api.updateScene({
+                  elements: merged.scene.elements,
+                  appState: merged.scene.appState,
+                  captureUpdate: CaptureUpdateAction.NEVER,
+                })
+                await new Promise(requestAnimationFrame)
+              } finally {
+                suppressRef.current = false
+              }
+            }
+            revRef.current = currentRev
+            baseSceneRef.current = outsideScene
+            stampRef.current = sceneStamp(merged.scene.elements, merged.scene.appState?.viewBackgroundColor)
+            dirtyRef.current = { ...payload, scene: merged.scene, rev: currentRev }
+            const retried = await flushOnce(1)
+            if (retried) {
+              flash(t(merged.stats.conflicts.length > 0 ? 'conflict.mergedWithMine' : 'conflict.merged'))
+              reportToHost('conflict-auto-merged', null, merged.stats)
+            }
+            return retried
+          }
         }
         if (current) {
           setConflict(error.payload ?? {})
@@ -832,7 +1028,7 @@ function renderPanel(props) {
       setFailure(`${t('error.save')}: ${error.message}`)
       return false
     }
-  }, [t])
+  }, [flash, t])
 
   /**
    * Queue one save behind the previous one.
@@ -995,53 +1191,6 @@ function renderPanel(props) {
     }
   }
 
-/**
- * Everything that belongs to a selection, given the ids the user actually clicked.
- *
- * Two things are implied by a selection and are separate elements in the scene:
- * a container's label (a `text` element pointing back through `containerId`
- * and sharing the container's `groupIds`) and a connector whose two ends are
- * both selected. Selecting a grouped shape happens to include them because the
- * group selects every member, so without this a picture of two labelled boxes
- * comes out with the labels missing as soon as the group is dissolved.
- * @param all - every element on the canvas.
- * @param ids - the selected ids.
- * @returns the elements to render.
- */
-function selectionElements(all, ids) {
-  const wanted = new Set(ids)
-  for (const element of all) {
-    if (element.type === 'text' && element.containerId !== undefined && ids.has(element.containerId)) {
-      wanted.add(element.id)
-    }
-  }
-  for (const element of all) {
-    if (element.type !== 'arrow' && element.type !== 'line') continue
-    const from = element.startBinding?.elementId
-    const to = element.endBinding?.elementId
-    if (from !== undefined && to !== undefined && ids.has(from) && ids.has(to)) wanted.add(element.id)
-  }
-  return all.filter(element => !element.isDeleted && wanted.has(element.id))
-}
-
-  /**
-   * The elements a save or a download should contain.
-   *
-   * Selecting two boxes and hitting save almost always means "these two", not
-   * "the whole drawing"; with nothing selected the picture is the whole canvas.
-   * Labels are separate elements bound to their container, so they come along
-   * even though the user only selected the box.
-   */
-  function exportScope(honourSelection = true) {
-    const api = apiRef.current
-    if (api === null) return null
-    const all = api.getSceneElements()
-    const selected = honourSelection ? Object.keys(api.getAppState()?.selectedElementIds ?? {}) : []
-    if (selected.length === 0) return { elements: all, scoped: false }
-    const elements = selectionElements(all, new Set(selected))
-    return elements.length > 0 ? { elements, scoped: true } : { elements: all, scoped: false }
-  }
-
   /**
    * Render one exported image and hand it to the Host.
    *
@@ -1051,64 +1200,32 @@ function selectionElements(all, ids) {
    * @param format - `png`, `jpg` or `svg`.
    * @param scale - pixel multiplier, 1 to 4.
    */
-  const renderCanvasBlob = useCallback(async (format, scale = EXPORT_SCALE, honourSelection = true) => {
-    const api = apiRef.current
-    if (api === null) return null
-    const multiplier = Math.min(4, Math.max(1, Math.round(scale)))
-    const scope = exportScope(honourSelection)
-    if (scope === null) return null
-    // JPEG has no alpha channel: a transparent export comes out black in most
-    // viewers, so a JPG is painted on white instead. PNG keeps its alpha.
-    const opaque = format === 'jpg' || format === 'jpeg'
-    const options = {
-      elements: scope.elements,
-      appState: {
-        ...api.getAppState(),
-        exportBackground: opaque,
-        ...(opaque ? { viewBackgroundColor: '#ffffff' } : {}),
-        exportWithDarkMode: false,
-        // SVG reads the scale from app state; PNG only honours it through
-        // `getDimensions`, which is why a PNG exported here used to be 1x.
-        exportScale: multiplier,
-      },
-      files: api.getFiles(),
-      // A little air, so the drawing does not touch the edge of the file. It is
-      // in scene units and scales with the picture, like everything else.
-      exportPadding: EXPORT_PADDING,
-    }
-    const blob = format === 'svg'
-      ? new Blob([(await exportToSvg(options)).outerHTML], { type: 'image/svg+xml' })
-      : await exportToBlob({
-        ...options,
-        mimeType: opaque ? 'image/jpeg' : 'image/png',
-        ...(opaque ? { quality: 0.92 } : {}),
-        getDimensions: (width, height) => ({
-          width: Math.round(width * multiplier),
-          height: Math.round(height * multiplier),
-          scale: multiplier,
-        }),
-      })
-    return { blob, scoped: scope.scoped }
+  const renderCanvasBlob = useCallback(async (format, scale = EXPORT_SCALE, honourSelection = true, embedScene = false) => {
+    return renderSceneBlob(apiRef.current, format, scale, honourSelection, embedScene)
   }, [])
 
   /** Save the rendered picture beside the document, where the agent can read it. */
   const exportCanvas = useCallback(async (format, scale = EXPORT_SCALE, honourSelection = true) => {
-    const rendered = await renderCanvasBlob(format, scale, honourSelection)
+    const editable = format === 'excalidraw.png' || format === 'excalidraw.svg'
+    const rendered = await renderCanvasBlob(format, scale, editable ? false : honourSelection, editable)
     if (rendered === null) return false
-    await canvasApi.asset(latestRef.current.target, format, await base64Of(rendered.blob), sessionRef.current)
+    const scenePayload = editable && apiRef.current !== null ? sceneOf(apiRef.current) : undefined
+    await canvasApi.asset(latestRef.current.target, format, await base64Of(rendered.blob), sessionRef.current, scenePayload)
     return rendered.scoped
   }, [renderCanvasBlob, sessionId])
 
   /**
    * Save the picture, reporting the format that was actually written.
-   * @param format - `png` (transparent) or `jpg` (white background).
+   * @param format - `png`, `jpg`, `excalidraw.png`, or `excalidraw.svg`.
    */
   const savePicture = useCallback((format = 'png') => {
-    const jpeg = format === 'jpg'
     void exportCanvas(format).then(
-      scoped => flash(t(jpeg
-        ? (scoped ? 'export.doneJpgSelection' : 'export.doneJpg')
-        : (scoped ? 'export.doneSelection' : 'export.done'))),
+      scoped => {
+        if (format === 'excalidraw.png') flash(t('export.doneEditablePng'))
+        else if (format === 'excalidraw.svg') flash(t('export.doneEditableSvg'))
+        else if (format === 'jpg') flash(t(scoped ? 'export.doneJpgSelection' : 'export.doneJpg'))
+        else flash(t(scoped ? 'export.doneSelection' : 'export.done'))
+      },
       error => setFailure(`${t('error.export')}: ${error.message}`),
     )
   }, [exportCanvas, flash, t])
@@ -1121,10 +1238,12 @@ function selectionElements(all, ids) {
    * which is what they need when they are about to paste it somewhere else.
    */
   const downloadCanvas = useCallback(async (format = 'png', scale = EXPORT_SCALE) => {
-    const rendered = await renderCanvasBlob(format, scale)
+    const editable = format === 'excalidraw.png' || format === 'excalidraw.svg'
+    const rendered = await renderCanvasBlob(format, scale, !editable, editable)
     if (rendered === null) return false
     const blob = rendered.blob
-    const label = targetLabel(latestRef.current.target) || 'canvas'
+    const rawLabel = targetLabel(latestRef.current.target) || 'canvas'
+    const label = rawLabel.replace(/\.excalidraw(?:\.(?:png|svg))?$/i, '') || 'canvas'
     // `jpeg` and `jpg` are the same thing, and the file wants `.jpg`.
     const extension = format === 'jpg' || format === 'jpeg' ? 'jpg' : format
     const url = URL.createObjectURL(blob)
@@ -1141,14 +1260,16 @@ function selectionElements(all, ids) {
 
   /**
    * Download the picture, naming the file after its real format.
-   * @param format - `png` or `jpg`.
+   * @param format - `png`, `jpg`, `excalidraw.png`, or `excalidraw.svg`.
    */
   const downloadPicture = useCallback((format = 'png') => {
-    const jpeg = format === 'jpg'
     void downloadCanvas(format).then(
-      scoped => flash(t(jpeg
-        ? (scoped ? 'export.downloadedJpgSelection' : 'export.downloadedJpg')
-        : (scoped ? 'export.downloadedSelection' : 'export.downloaded'))),
+      scoped => {
+        if (format === 'excalidraw.png') flash(t('export.downloadedEditablePng'))
+        else if (format === 'excalidraw.svg') flash(t('export.downloadedEditableSvg'))
+        else if (format === 'jpg') flash(t(scoped ? 'export.downloadedJpgSelection' : 'export.downloadedJpg'))
+        else flash(t(scoped ? 'export.downloadedSelection' : 'export.downloaded'))
+      },
       error => setFailure(`${t('error.export')}: ${error.message}`),
     )
   }, [downloadCanvas, flash, t])
@@ -1285,7 +1406,10 @@ function selectionElements(all, ids) {
           changed = true
         } else if (op.kind === 'export') {
           // The agent asked for the canvas, not for whatever happens to be selected.
-          await exportCanvas(op.format === 'svg' ? 'svg' : 'png', op.scale, false)
+          const wanted = op.format === 'excalidraw.png' || op.format === 'excalidraw.svg'
+            ? op.format
+            : (op.embedScene === true ? `excalidraw.${op.format === 'svg' ? 'svg' : 'png'}` : (op.format === 'svg' ? 'svg' : 'png'))
+          await exportCanvas(wanted, op.scale, false)
         }
       } catch (error) {
         detail.error = String(error?.message ?? error)
@@ -1496,7 +1620,9 @@ function selectionElements(all, ids) {
         viewBackgroundColor: typeof scene.appState?.viewBackgroundColor === 'string'
           ? scene.appState.viewBackgroundColor
           : (theme ? '#121212' : '#ffffff'),
-        gridSize: null,
+        gridSize: scene.appState?.gridSize ?? null,
+        ...(typeof scene.appState?.gridModeEnabled === 'boolean' ? { gridModeEnabled: scene.appState.gridModeEnabled } : {}),
+        ...(typeof scene.appState?.gridStep === 'number' ? { gridStep: scene.appState.gridStep } : {}),
         // A second panel only watches: no edits, so no competing autosave.
         viewModeEnabled: claim !== 'free',
       },
@@ -1581,7 +1707,7 @@ function selectionElements(all, ids) {
           className="dxc-icon-button"
           title={t('toolbar.reload')}
           aria-label={t('toolbar.reload')}
-          onClick={() => void load(canvas)}
+          onClick={() => void load(target)}
           disabled={target === null}
         >
           <ReloadIcon size={15} />
@@ -1595,6 +1721,19 @@ function selectionElements(all, ids) {
           disabled={!showCanvas}
         >
           <FitIcon size={15} />
+        </button>
+        <button
+          type="button"
+          className="dxc-icon-button"
+          title={t(themePref === 'light' ? 'toolbar.themeLight' : themePref === 'dark' ? 'toolbar.themeDark' : 'toolbar.themeSystem')}
+          aria-label={t(themePref === 'light' ? 'toolbar.themeLight' : themePref === 'dark' ? 'toolbar.themeDark' : 'toolbar.themeSystem')}
+          onClick={cycleTheme}
+        >
+          {themePref === 'light'
+            ? <SunIcon size={15} />
+            : themePref === 'dark'
+              ? <MoonIcon size={15} />
+              : <ThemeAutoIcon size={15} />}
         </button>
         {fullscreenActive || maximised
           ? (
@@ -1677,6 +1816,22 @@ function selectionElements(all, ids) {
               >
                 {t('format.jpg')}
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dxc-menu-item"
+                onClick={() => { setFormatMenu(null); savePicture('excalidraw.png') }}
+              >
+                {t('format.excalidrawPng')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dxc-menu-item"
+                onClick={() => { setFormatMenu(null); savePicture('excalidraw.svg') }}
+              >
+                {t('format.excalidrawSvg')}
+              </button>
             </div>
           )}
         </span>
@@ -1720,6 +1875,22 @@ function selectionElements(all, ids) {
                 onClick={() => { setFormatMenu(null); downloadPicture('jpg') }}
               >
                 {t('format.jpg')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dxc-menu-item"
+                onClick={() => { setFormatMenu(null); downloadPicture('excalidraw.png') }}
+              >
+                {t('format.excalidrawPng')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dxc-menu-item"
+                onClick={() => { setFormatMenu(null); downloadPicture('excalidraw.svg') }}
+              >
+                {t('format.excalidrawSvg')}
               </button>
             </div>
           )}
@@ -1817,7 +1988,7 @@ function selectionElements(all, ids) {
         <div className="dxc-empty">
           <strong>{t('error.load')}</strong>
           <span>{failure}</span>
-          <button type="button" className="dxc-button" onClick={() => void load(canvas)}>{t('toolbar.reload')}</button>
+          <button type="button" className="dxc-button" onClick={() => void load(target)}>{t('toolbar.reload')}</button>
         </div>
       )}
     </div>

@@ -102,13 +102,23 @@ export const canvasApi = {
    */
   scene: (target, session) => get(`/scene${withSession(targetQuery(target), session)}`),
   /**
-   * Store a scene.
-   * @param name - canvas name.
+   * Store a scene (and optionally a freshly rendered PNG/SVG image when saving
+   * an `.excalidraw.png` or `.excalidraw.svg` document).
+   * @param target - `{ name }` or `{ path }`.
    * @param scene - Excalidraw scene envelope.
    * @param baseRev - the revision this save is based on.
    * @param session - session whose workspace holds the canvas.
+   * @param create - true when creating a brand-new canvas.
+   * @param image - optional base64-encoded rendered PNG or SVG.
    */
-  save: (target, scene, baseRev, session, create = false) => post('/save', { ...targetBody(target), scene, baseRev, session, create }),
+  save: (target, scene, baseRev, session, create = false, image = undefined) => post('/save', {
+    ...targetBody(target),
+    scene,
+    baseRev,
+    session,
+    create,
+    ...(typeof image === 'string' && image !== '' ? { image } : {}),
+  }),
   /**
    * Operations queued for a canvas.
    * @param name - canvas name.
@@ -129,9 +139,17 @@ export const canvasApi = {
   }),
   /**
    * Store an exported image beside the document.
-   * @param name - canvas name.
-   * @param format - `png` or `svg`.
+   * @param target - `{ name }` or `{ path }`.
+   * @param format - `png`, `jpg`, `svg`, `excalidraw.png`, or `excalidraw.svg`.
    * @param data - base64 payload.
+   * @param session - session whose workspace holds the canvas.
+   * @param scene - optional Excalidraw scene to embed for `excalidraw.png` / `excalidraw.svg`.
    */
-  asset: (target, format, data, session) => post('/asset', { ...targetBody(target), format, data, session }),
+  asset: (target, format, data, session, scene = undefined) => post('/asset', {
+    ...targetBody(target),
+    format,
+    data,
+    session,
+    ...(scene !== undefined && scene !== null ? { scene } : {}),
+  }),
 }

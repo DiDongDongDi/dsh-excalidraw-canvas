@@ -78,16 +78,21 @@ profile's own `cordis.patch.yml` can override its config, for example
 | `lib/client.js` | Built browser bundle (`scripts/build.mjs`) |
 | `lib/host-runtime.js` | Vendored `defineTool` + config schema (`scripts/build-host.mjs`) |
 | `lib/host-diagram.js` | Pure-Node diagram engine bundle for background execution when no panel is open |
-| `src/host/` | Pure-Node Excalidraw v2 shim + zero-dependency headless Chrome PNG/SVG exporter |
+| `src/host/` | Pure-Node Excalidraw v2 shim, embedded `.excalidraw.png`/`.excalidraw.svg` codec, guarded write, and headless Chrome exporter |
+| `src/shared/` | Shared element-level three-way scene merge (`scene-merge.js`) |
+| `test/` | Automated `node:test` unit & Host integration tests (`npm test`) |
 | `assets/fonts/` | Excalidraw's handwriting fonts, served by the Host |
 | `locale/`, `icon.svg`, `docs/DETAIL.md` | Plugin Manager metadata |
 | `skills/excalidraw-diagrams.md` | Authoring guide, registered at runtime as the `excalidraw-diagrams` skill |
 
-## Build
+## Build & Test
 
 ```sh
 npm install
-npm run build           # client bundle + host runtime
+npm run build           # client bundle + host runtime + host diagram
+npm test                # node:test suite (3-way merge, .excalidraw.png/.svg codec & Host e2e, theme preference)
+npm run check           # run npm test + all 5 self-check scripts below
+npm run check:hooks     # React hook dependency order check
 npm run check:layout    # layout & geometry self-check (all 15 layouts + groups)
 npm run check:selection # selection expansion self-check
 npm run check:mermaid   # Mermaid parser self-check (8 diagram types)
@@ -124,8 +129,7 @@ does **not** stall or leave operations stuck in a queue:
   Chrome/Chromium (reusing the bundled `lib/client.js` and offline fonts;
   override the binary path with `EXCALIDRAW_CHROME_PATH`).
 
-Canvas files are ordinary `.excalidraw` documents: they open in excalidraw.com,
-the VS Code extension, or Obsidian.
+Canvas files can be ordinary `.excalidraw` JSON documents **or** self-contained editable images (`.excalidraw.png` / `.excalidraw.svg` with the scene embedded in Excalidraw's native PNG `tEXt` chunk / SVG `<metadata>`): they render directly in Markdown/READMEs and open back up for editing in excalidraw.com, VS Code, Obsidian, or this plugin. Concurrent edits between you and the agent auto-merge at the element level (only falling back to a conflict banner if unmergeable), and the canvas theme can be toggled independently (`system` / `light` / `dark`, shortcut `Shift+Alt+D`) without affecting exported images.
 
 ## Authoring conventions
 

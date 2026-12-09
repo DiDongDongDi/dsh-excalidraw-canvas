@@ -163,7 +163,14 @@ function applyPlugin(ctx) {
           kind: PANEL_KIND,
           priority: 'extension',
           keepMounted: true,
-          patterns: ['dsh-resource://file/**/*.excalidraw', '*.excalidraw'],
+          patterns: [
+            'dsh-resource://file/**/*.excalidraw',
+            '*.excalidraw',
+            'dsh-resource://file/**/*.excalidraw.png',
+            '*.excalidraw.png',
+            'dsh-resource://file/**/*.excalidraw.svg',
+            '*.excalidraw.svg',
+          ],
           title: address => {
             const file = String(address ?? '').split('/').pop() ?? ''
             const name = file.replace(/\.excalidraw$/i, '')

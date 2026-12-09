@@ -21,11 +21,12 @@ agent：excalidraw_edit(把 "auth" 改成 "鉴权服务")
 | 操作 | 说明 |
 |---|---|
 | 画布选择器 | 选工作区里已有的画布，或 `+` 新建一个 |
-| 重新载入 | 从磁盘重读；磁盘被外部改动时弹冲突条，可选「重新载入」或「保留我的」 |
+| 重新载入 | 从磁盘重读；磁盘被外部改动时优先执行**元素级三方自动合并**（保留你改过的元素、吸收外部新增/修改），仅在无法合并时弹出冲突条 |
 | 适应内容 | 缩放到能看到全部内容（不改变窗口） |
+| 画布主题 | 独立切换 `跟随系统 / 浅色 / 深色`（快捷键 `Shift+Alt+D` 快速翻转，跨标签同步，不影响导出图外观） |
 | 全屏 | 整个面板进浏览器全屏，工具栏保留，右上角「退出全屏」或 `Esc` 退出 |
-| 保存图片 | 存到画布 `.excalidraw` 旁边，2× 分辨率、四周留 24 单位内边距（按钮旁 ▾ 选 PNG 透明底 / JPG 白底） |
-| 下载图片 | 同样的图交给浏览器下载（进你的下载文件夹，同样两种格式） |
+| 保存图片 | 存到画布旁边，2× 分辨率、四周留 24 单位内边距（▾ 可选 PNG / JPG / **可编辑 `.excalidraw.png`** / **可编辑 `.excalidraw.svg`**） |
+| 下载图片 | 同样的图交给浏览器下载（进你的下载文件夹，同样支持 PNG / JPG / `.excalidraw.png` / `.excalidraw.svg`） |
 | 发送选区 | 把选中的元素渲染成图片投进对话框，停在待发送附件里由你确认 |
 | 小地图 | 右下角，点/拖可移动视口，只在场景变化时重绘 |
 
@@ -87,16 +88,21 @@ dsh plugin --profile web add github:you/dsh-excalidraw-canvas
 | `lib/client.js` | 浏览器包（由 `scripts/build.mjs` 生成） |
 | `lib/host-runtime.js` | 内置的 `defineTool` 与配置 schema（由 `scripts/build-host.mjs` 生成） |
 | `lib/host-diagram.js` | 纯 Node 宿主侧画图引擎包，用于面板关闭时后台直接落盘 |
-| `src/host/` | 纯 Node Excalidraw v2 序列化层 + 零依赖无头 Chrome 导出器 |
+| `src/host/` | 纯 Node Excalidraw v2 序列化层、`.excalidraw.png`/`.excalidraw.svg` 内嵌场景编解码、并发写重试与无头 Chrome 导出器 |
+| `src/shared/` | 元素级三方合并模块（`scene-merge.js`） |
+| `test/` | `node:test` 自动化单元测试与宿主端到端测试（`npm test`） |
 | `assets/fonts/` | Excalidraw 的手写字体，由宿主提供 |
 | `locale/`、`icon.svg`、`docs/DETAIL.md` | 插件管理器的元数据 |
 | `skills/excalidraw-diagrams.md` | 作图规范，运行时注册为 `excalidraw-diagrams` 技能 |
 
-## 构建
+## 构建与测试
 
 ```sh
 npm install
-npm run build           # 浏览器包 + 宿主运行时
+npm run build           # 浏览器包 + 宿主运行时 + 宿主画图引擎
+npm test                # node:test 自动化测试（三方合并、.excalidraw.png/.svg 编解码与端到端、独立主题偏好）
+npm run check           # 一键运行 npm test + 以下全部 5 项自检
+npm run check:hooks     # React Hook 依赖声明顺序检查
 npm run check:layout    # 布局计算自检（15 种布局 + 分组）
 npm run check:selection # 选区推导自检（标签、连线、已删除元素）
 npm run check:mermaid   # Mermaid 解析自检（8 种图型）
@@ -123,8 +129,7 @@ npm run check:headless  # 后台无面板执行与导出端到端自检
 - `excalidraw_draw`、`excalidraw_mermaid`、`excalidraw_edit`、`excalidraw_add_images` 会通过纯 Node 引擎（`lib/host-diagram.js`）在宿主侧**毫秒级直接执行并原子落盘**标准 `.excalidraw` v2 文档，同时在浏览器开着时仍通知侧栏自动打开。
 - `excalidraw_export` 会自动回退调用本机无头 Chrome/Chromium/Edge（直接复用已打包的 `lib/client.js` 与离线字体，可通过 `EXCALIDRAW_CHROME_PATH` 指定浏览器路径），在后台直接产出 PNG / SVG。
 
-画布文件就是普通的 `.excalidraw` 文档：excalidraw.com、VS Code 插件、Obsidian
-都能直接打开。
+画布文件既可以是普通的 `.excalidraw` JSON 文档，也可以是原生内嵌场景的**可编辑图片**（`.excalidraw.png` / `.excalidraw.svg`，使用 Excalidraw 官方 PNG `tEXt` chunk / SVG `<metadata>` 格式）：写进 Markdown/README 可直接当图看，拖回插件、excalidraw.com、VS Code 或 Obsidian 又能继续编辑。人机并发修改时自动按元素级三方合并，且画布主题可独立于 DSH 外壳切换（`Shift+Alt+D`）。
 
 ## 作图约定
 

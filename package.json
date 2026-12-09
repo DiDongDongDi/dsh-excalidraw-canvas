@@ -1,6 +1,6 @@
 {
   "name": "dsh-excalidraw-canvas",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Excalidraw canvas in the DSH right sidebar, with agent tools that read and edit the same scene.",
   "license": "MIT",
   "author": {
@@ -45,6 +45,7 @@
     "lib/host-runtime.js",
     "lib/host-diagram.js",
     "src/host",
+    "src/shared",
     "assets/fonts",
     "skills",
     "cordis.patch.yml",
@@ -71,6 +72,8 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/build-host.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm test && npm run check:hooks && npm run check:layout && npm run check:selection && npm run check:mermaid && npm run check:headless",
     "check:layout": "node scripts/check-layout.mjs",
     "check:selection": "node scripts/check-selection.mjs",
     "check:mermaid": "node scripts/check-mermaid.mjs",

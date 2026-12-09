@@ -16,6 +16,16 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node
 import { fileURLToPath } from 'node:url'
 import { Schema as z, defineTool } from './lib/host-runtime.js'
 import { applyEdit as hostApplyEdit, buildDiagram as hostBuildDiagram, imageElements as hostImageElements, mergeDiagram as hostMergeDiagram } from './lib/host-diagram.js'
+import {
+  decodeDocumentFile,
+  documentFormatOf,
+  embedPngScene,
+  embedSvgScene,
+  encodeDocumentFile,
+  isCanvasFile,
+  isPng,
+  stripCanvasExt,
+} from './src/host/excalidraw-image.js'
 import { exportSceneHeadless } from './src/host/headless-export.js'
 import { commitWithRetry } from './src/host/guarded-write.js'
 import { parseMermaid } from './mermaid.js'
@@ -39,7 +49,7 @@ const ROUTE = '/plugins/dsh-excalidraw-canvas'
 const FONT_ROUTE = `${ROUTE}/fonts`
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url))
 const FONT_DIR = join(PACKAGE_DIR, 'assets', 'fonts')
-const NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u
+const NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,95}$/u
 const SHAPES = ['rect', 'round', 'ellipse', 'diamond', 'text', 'start', 'end']
 const COLORS = ['blue', 'green', 'red', 'yellow', 'violet', 'orange', 'teal', 'gray', 'white',
   'tintRed', 'tintYellow', 'tintGreen', 'tintBlue', 'tintOrange', 'tintViolet', 'tintTeal', 'tintGray']
@@ -124,12 +134,15 @@ function resolveTarget(ctx, config, request) {
       if (file !== folder && !file.startsWith(folder + sep)) {
         throw new HttpError(400, 'path leaves the canvas folder')
       }
-      if (extname(file).toLowerCase() !== '.excalidraw') throw new HttpError(400, 'not an .excalidraw document')
+      const format = documentFormatOf(file)
+      if (format === null) throw new HttpError(400, 'not an .excalidraw, .excalidraw.png, or .excalidraw.svg document')
+      const base = basename(file)
       return {
         workspace,
         root,
         file,
-        name: basename(file).replace(/\.excalidraw$/i, ''),
+        format,
+        name: format === 'excalidraw' ? base.replace(/\.excalidraw$/i, '') : base,
         path: raw,
         key: file,
         session: request.session ?? null,
@@ -139,29 +152,40 @@ function resolveTarget(ctx, config, request) {
     if (relative.split('/').includes('..')) throw new HttpError(400, 'path may not climb out of the workspace')
     const file = resolve(root, relative)
     if (file !== root && !file.startsWith(root + sep)) throw new HttpError(400, 'path leaves the workspace')
-    if (extname(file).toLowerCase() !== '.excalidraw') throw new HttpError(400, 'not an .excalidraw document')
+    const format = documentFormatOf(file)
+    if (format === null) throw new HttpError(400, 'not an .excalidraw, .excalidraw.png, or .excalidraw.svg document')
+    const base = basename(file)
     return {
       workspace,
       root,
       file,
-      name: basename(file).replace(/\.excalidraw$/i, ''),
+      format,
+      name: format === 'excalidraw' ? base.replace(/\.excalidraw$/i, '') : base,
       path: relative,
       key: file,
       session: request.session ?? null,
     }
   }
-  const trimmed = String(request.name ?? '').trim().replace(/\.excalidraw$/i, '')
-  if (!NAME_PATTERN.test(trimmed) || trimmed.includes('..')) {
+  const rawName = String(request.name ?? '').trim()
+  const explicitFormat = documentFormatOf(rawName)
+  const format = explicitFormat === 'excalidraw.png' || explicitFormat === 'excalidraw.svg'
+    ? explicitFormat
+    : 'excalidraw'
+  const stem = stripCanvasExt(rawName)
+  if (!NAME_PATTERN.test(stem) || stem.includes('..')) {
     throw new HttpError(400, `invalid canvas name "${String(request.name)}"`)
   }
+  const filename = `${stem}.${format}`
+  const displayName = format === 'excalidraw' ? stem : filename
   const folder = canvasFolder(root, config)
   return {
     workspace,
     root,
-    file: join(folder, `${trimmed}.excalidraw`),
-    name: trimmed,
-    path: `${config.directory}/${trimmed}.excalidraw`.replace(/\\/g, '/'),
-    key: join(folder, `${trimmed}.excalidraw`),
+    file: join(folder, filename),
+    format,
+    name: displayName,
+    path: `${config.directory}/${filename}`.replace(/\\/g, '/'),
+    key: join(folder, filename),
     session: request.session ?? null,
   }
 }
@@ -179,25 +203,31 @@ async function listCanvases(ctx, config, sessionId) {
   const folder = canvasFolder(root, config)
   let names = []
   try {
-    names = (await readdir(folder)).filter(entry => entry.toLowerCase().endsWith('.excalidraw'))
+    names = (await readdir(folder)).filter(entry => isCanvasFile(entry))
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
   const canvases = []
   for (const entry of names.sort()) {
-    const name = entry.slice(0, -'.excalidraw'.length)
+    const format = documentFormatOf(entry) ?? 'excalidraw'
+    const name = format === 'excalidraw' ? entry.slice(0, -'.excalidraw'.length) : entry
     const file = join(folder, entry)
-    const document = await readDocument(file)
-    const count = Array.isArray(document.scene?.elements)
-      ? document.scene.elements.filter(element => element?.isDeleted !== true).length
-      : 0
-    canvases.push({
-      name,
-      path: `${config.directory}/${entry}`.replace(/\\/g, '/'),
-      rev: document.rev,
-      updatedAt: document.updatedAt,
-      elementCount: count,
-    })
+    try {
+      const document = await readDocument(file)
+      const count = Array.isArray(document.scene?.elements)
+        ? document.scene.elements.filter(element => element?.isDeleted !== true).length
+        : 0
+      canvases.push({
+        name,
+        format,
+        path: `${config.directory}/${entry}`.replace(/\\/g, '/'),
+        rev: document.rev,
+        updatedAt: document.updatedAt,
+        elementCount: count,
+      })
+    } catch {
+      // A plain PNG/SVG without an embedded scene in the folder must not break the picker.
+    }
   }
   return { workspace, root, folder, canvases }
 }
@@ -228,21 +258,30 @@ function resourceAddressOf(sessionId, root, file) {
  * @returns the scene, or `exists: false` when the document is absent.
  */
 async function readDocument(file) {
-  let text
+  let raw
   try {
-    text = await readFile(file, 'utf8')
+    raw = await readFile(file)
   } catch (error) {
-    if (error.code === 'ENOENT') return { exists: false, scene: null, rev: '0:0', updatedAt: null }
+    if (error.code === 'ENOENT') {
+      return { exists: false, scene: null, format: documentFormatOf(file) ?? 'excalidraw', rev: '0:0', updatedAt: null }
+    }
     throw error
   }
   const info = await stat(file)
-  let scene
+  let decoded
   try {
-    scene = JSON.parse(text)
-  } catch {
-    throw new HttpError(500, `${file} is not valid JSON`)
+    decoded = decodeDocumentFile(file, raw)
+  } catch (error) {
+    throw new HttpError(500, String(error?.message ?? error))
   }
-  return { exists: true, scene, rev: `${Math.round(info.mtimeMs)}:${info.size}`, updatedAt: info.mtimeMs }
+  return {
+    exists: true,
+    scene: decoded.scene,
+    format: decoded.format,
+    converted: decoded.converted,
+    rev: `${Math.round(info.mtimeMs)}:${info.size}`,
+    updatedAt: info.mtimeMs,
+  }
 }
 
 /**
@@ -286,16 +325,28 @@ async function withDocumentLock(file, run) {
  * @param expectedRev - revision the caller based its scene on, if it read one.
  * @returns the new revision string.
  */
-async function writeDocument(file, scene, expectedRev) {
+async function writeDocument(file, scene, expectedRev, renderedBytes = null) {
   return withDocumentLock(file, async () => {
     if (typeof expectedRev === 'string') {
       const current = await readDocument(file)
       const unchanged = expectedRev === '0:0' ? current.exists === false : current.rev === expectedRev
       if (!unchanged) throw new HttpError(409, 'the document changed on disk')
     }
+    let imageBytes = renderedBytes
+    const format = documentFormatOf(file)
+    if (imageBytes === null && (format === 'excalidraw.png' || format === 'excalidraw.svg')) {
+      try {
+        const existing = await readFile(file)
+        if (format === 'excalidraw.png' && isPng(existing)) imageBytes = existing
+        else if (format === 'excalidraw.svg' && /<svg\b/.test(existing.toString('utf8'))) imageBytes = existing
+      } catch {
+        // File does not exist yet; encodeDocumentFile will fall back to a valid placeholder.
+      }
+    }
+    const payload = encodeDocumentFile(file, scene, imageBytes)
     await mkdir(dirname(file), { recursive: true })
     const temporary = `${file}.${randomUUID()}.tmp`
-    await writeFile(temporary, JSON.stringify(scene), 'utf8')
+    await writeFile(temporary, payload)
     await rename(temporary, file)
     const info = await stat(file)
     return `${Math.round(info.mtimeMs)}:${info.size}`
@@ -655,6 +706,7 @@ export async function apply(ctx, config) {
         const document = await readDocument(identity.file)
         sendJson(response, 200, {
           name: canvas,
+          format: document.format ?? identity.format,
           exists: document.exists,
           rev: document.rev,
           updatedAt: document.updatedAt,
@@ -695,7 +747,15 @@ export async function apply(ctx, config) {
         }
         // Pass the revision this save was based on: the lock covers an in-process
         // race, this covers a file edited outside DSH between the check and the write.
-        const rev = await writeDocument(file, body.scene ?? { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [] }, current.rev)
+        const renderedBytes = typeof body.image === 'string' && body.image !== ''
+          ? Buffer.from(body.image, 'base64')
+          : null
+        const rev = await writeDocument(
+          file,
+          body.scene ?? { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [] },
+          current.rev,
+          renderedBytes,
+        )
         noteRequest('save', { name: canvas, session: body.session ?? null, status: 200, file })
         sendJson(response, 200, { name: canvas, rev })
       } catch (error) {
@@ -753,12 +813,32 @@ export async function apply(ctx, config) {
         const root = dirname(identity.file)
         // jpg and jpeg are the same file on disk; the panel asks for `jpg`.
         const wanted = body.format === 'jpeg' ? 'jpg' : body.format
-        const format = wanted === 'svg' || wanted === 'png' || wanted === 'jpg' ? wanted : undefined
-        if (format === undefined) throw new HttpError(400, 'format must be png, jpg or svg')
+        const format = wanted === 'svg'
+          || wanted === 'png'
+          || wanted === 'jpg'
+          || wanted === 'excalidraw.png'
+          || wanted === 'excalidraw.svg'
+          ? wanted
+          : undefined
+        if (format === undefined) throw new HttpError(400, 'format must be png, jpg, svg, excalidraw.png or excalidraw.svg')
         const encoded = typeof body.data === 'string' ? body.data : ''
         if (encoded === '') throw new HttpError(400, 'data is empty')
-        const bytes = Buffer.from(encoded, 'base64')
-        const file = join(root, `${canvas}.${format}`)
+        let bytes = Buffer.from(encoded, 'base64')
+        if (format === 'excalidraw.png' || format === 'excalidraw.svg') {
+          let scene = body.scene
+          if (scene === undefined || scene === null) {
+            const current = await readDocument(identity.file)
+            scene = current.scene
+          }
+          if (scene !== null && scene !== undefined) {
+            const sceneJson = JSON.stringify(scene)
+            bytes = format === 'excalidraw.png'
+              ? embedPngScene(bytes, sceneJson)
+              : Buffer.from(embedSvgScene(bytes.toString('utf8'), sceneJson), 'utf8')
+          }
+        }
+        const stem = stripCanvasExt(canvas)
+        const file = join(root, `${stem}.${format}`)
         await mkdir(root, { recursive: true })
         await writeFile(file, bytes)
         sendJson(response, 200, { path: file, bytes: bytes.length })
@@ -1055,7 +1135,20 @@ export async function apply(ctx, config) {
     // into rather than replaced (see src/host/guarded-write.js).
     const committed = await commitWithRetry({
       read: () => readDocument(identity.file),
-      write: (scene, rev) => writeDocument(identity.file, scene, rev),
+      write: async (scene, rev) => {
+        let renderedBytes = null
+        if (identity.format === 'excalidraw.png' || identity.format === 'excalidraw.svg') {
+          const rendered = await exportSceneHeadless({
+            scene,
+            format: identity.format === 'excalidraw.svg' ? 'svg' : 'png',
+            scale: 2,
+            packageDir: PACKAGE_DIR,
+            timeoutMs: config.exportTimeoutMs,
+          })
+          if (rendered.ok === true) renderedBytes = rendered.bytes
+        }
+        return writeDocument(identity.file, scene, rev, renderedBytes)
+      },
       build: existing => applyOnHostOnce(identity, op, existing),
       attempts: 2,
     })
@@ -1750,11 +1843,21 @@ export async function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'excalidraw_export',
     description:
-      'Export a canvas next to its document as PNG or SVG, for embedding in documents or chat. '
+      'Export a canvas next to its document as PNG or SVG (optionally with the editable Excalidraw scene '
+      + 'embedded as .excalidraw.png or .excalidraw.svg), for embedding in documents or chat. '
       + 'Uses the open Excalidraw panel when active, or renders automatically in the background via headless Chrome.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Canvas name without the extension.' },
-      format: { type: 'string', required: true, enum: ['png', 'svg'], description: 'Image format.' },
+      name: { type: 'string', required: true, description: 'Canvas name (without .excalidraw, or explicit .excalidraw.png/.excalidraw.svg).' },
+      format: {
+        type: 'string',
+        required: true,
+        enum: ['png', 'svg', 'excalidraw.png', 'excalidraw.svg'],
+        description: 'Image format; use excalidraw.png / excalidraw.svg (or set embedScene: true) to embed the editable scene inside the image.',
+      },
+      embedScene: {
+        type: 'boolean',
+        description: 'Embed the editable Excalidraw scene inside the exported PNG/SVG and save as <name>.excalidraw.png or <name>.excalidraw.svg.',
+      },
       scale: {
         type: 'integer',
         description: 'Pixel multiplier for a PNG, 1 to 4. Defaults to 2; use 3 or 4 for a hand drawing that will be '
@@ -1781,17 +1884,22 @@ export async function apply(ctx, config) {
       if (!document.exists) throw new Error(`canvas "${canvas}" does not exist`)
       const identity = target
       identity.session = exec?.agent?.session?.id ?? null
-      const format = args.format === 'svg' ? 'svg' : 'png'
+      const embedScene = args.embedScene === true
+        || args.format === 'excalidraw.png'
+        || args.format === 'excalidraw.svg'
+      const format = args.format === 'svg' || args.format === 'excalidraw.svg' ? 'svg' : 'png'
+      const assetFormat = embedScene ? `excalidraw.${format}` : format
       const scale = Math.min(4, Math.max(1, Math.round(args.scale ?? 2)))
       const quality = format === 'png' ? ` at ${scale}x` : ''
+      const label = embedScene ? `editable ${assetFormat.toUpperCase()}` : format.toUpperCase()
 
       // Fast path: if the browser panel is actively open on this canvas, let it export.
       if (isPanelActive(identity.key)) {
-        const id = enqueue(identity.key, { kind: 'export', format, scale })
+        const id = enqueue(identity.key, { kind: 'export', format: assetFormat, scale, embedScene })
         requestOpen(identity)
         const outcome = await waitForApply(identity.key, [id], config.exportTimeoutMs)
         if (outcome.applied === true) {
-          return { exported: true, summary: `Exported canvas "${canvas}" as ${format.toUpperCase()}${quality} beside its document.` }
+          return { exported: true, summary: `Exported canvas "${canvas}" as ${label}${quality} beside its document.` }
         }
         settle(identity.key, [id], { applied: false, detail: null })
       }
@@ -1806,12 +1914,20 @@ export async function apply(ctx, config) {
       })
       if (rendered.ok === true) {
         const outDir = dirname(identity.file)
-        const outFile = join(outDir, `${canvas}.${format}`)
+        const stem = stripCanvasExt(canvas)
+        const outFile = join(outDir, `${stem}.${assetFormat}`)
+        let bytes = rendered.bytes
+        if (embedScene) {
+          const sceneJson = JSON.stringify(document.scene)
+          bytes = format === 'png'
+            ? embedPngScene(bytes, sceneJson)
+            : Buffer.from(embedSvgScene(bytes.toString('utf8'), sceneJson), 'utf8')
+        }
         await mkdir(outDir, { recursive: true })
-        await writeFile(outFile, rendered.bytes)
+        await writeFile(outFile, bytes)
         return {
           exported: true,
-          summary: `Exported canvas "${canvas}" as ${format.toUpperCase()}${quality} beside its document (rendered in background).`,
+          summary: `Exported canvas "${canvas}" as ${label}${quality} beside its document (rendered in background).`,
         }
       }
 

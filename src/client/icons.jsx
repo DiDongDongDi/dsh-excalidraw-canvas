@@ -139,3 +139,32 @@ export function SendIcon(props) {
     h('path', { key: 'plus-v', d: 'M8 5.3v3' }),
   ])
 }
+
+/** Sun glyph for explicit light canvas theme. */
+export function SunIcon(props) {
+  return frame(props, [
+    h('circle', { key: 'core', cx: 8, cy: 8, r: 2.6 }),
+    h('path', {
+      key: 'rays',
+      d: 'M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1',
+    }),
+  ])
+}
+
+/** Crescent moon glyph for explicit dark canvas theme. */
+export function MoonIcon(props) {
+  return frame(props, [
+    h('path', {
+      key: 'moon',
+      d: 'M12.6 9.8A4.8 4.8 0 0 1 6.2 3.4a4.9 4.9 0 1 0 6.4 6.4z',
+    }),
+  ])
+}
+
+/** Half-filled contrast circle for "follow system/IDE theme". */
+export function ThemeAutoIcon(props) {
+  return frame(props, [
+    h('circle', { key: 'ring', cx: 8, cy: 8, r: 5.2 }),
+    h('path', { key: 'half', d: 'M8 2.8a5.2 5.2 0 0 1 0 10.4z', fill: 'currentColor', stroke: 'none' }),
+  ])
+}
