@@ -160,13 +160,21 @@ export const PANEL_CSS = `
   font-size: 12px;
   cursor: pointer;
 }
-.dxc-button:hover {
+.dxc-button:hover:not(:disabled) {
   background: var(--dsw-alias-bg-layer-2);
+}
+.dxc-button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .dxc-button.dxc-primary {
   border-color: transparent;
   background: var(--dsw-alias-brand-primary);
-  color: #ffffff;
+  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-base));
+}
+.dxc-button.dxc-primary:hover:not(:disabled) {
+  background: var(--dsw-alias-brand-primary);
+  opacity: 0.9;
 }
 .dxc-button.dxc-quiet {
   border-color: transparent;

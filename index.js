@@ -921,32 +921,63 @@ export async function apply(ctx, config) {
     },
   }), 'dsh-excalidraw-canvas: image generate')
 
-  // The authoring conventions ship as a runtime skill: a skill directory on disk
-  // is only discovered when the filesystem provider is mounted and configured,
-  // while this registration reaches every agent that has `ctx.skills`.
+  // Register the bundled `excalidraw-design` skill through DSH's canonical
+  // `skills.registerProvider` API (with `skills.register` fallback for minimal
+  // test harnesses). Calling `registerProvider` directly on the injected scope
+  // attaches its lifecycle to Cordis automatically without nested effects and
+  // makes `/excalidraw-design` both user-invocable and model-invocable.
   ctx.inject(['skills'], (owner) => {
-    const skills = owner.get('skills')
+    const skills = owner.skills ?? owner.get?.('skills')
     if (skills === undefined) return
-    let content
+    const skillDir = join(PACKAGE_DIR, 'skills', 'excalidraw-design')
+    const skillPath = join(skillDir, 'SKILL.md')
+    let initialRaw
     try {
-      content = readFileSync(join(PACKAGE_DIR, 'skills', 'excalidraw-diagrams.md'), 'utf8')
-        .replace(/^---[\s\S]*?---\s*/, '')
+      initialRaw = readFileSync(skillPath, 'utf8')
     } catch {
       return
     }
-    owner.effect(() => skills.register({
-      name: 'excalidraw-diagrams',
-      description: 'Author Excalidraw diagrams in the DSH canvas panel with the excalidraw_* tools: diagrams '
-        + 'that argue instead of labelling boxes, evidence over placeholders, container discipline, five layouts '
-        + '(flow, tree, radial, timeline, matrix), pasting a Mermaid flowchart, clean vs hand-drawn style, '
-        + 'edge-attached arrows, screenshot rows, and the draw/export/inspect loop.',
-      whenToUse: 'The user asks to draw, sketch, diagram, or update a flow, architecture, sequence, concept, '
-        + 'mind map, org chart, timeline or comparison grid in the Excalidraw canvas panel, pastes a Mermaid '
-        + 'diagram to visualize, refers to an existing canvas, or asks to arrange screenshots or images on the '
-        + 'canvas.',
-      source: 'runtime',
-      content,
-    }), 'dsh-excalidraw-canvas: diagram skill')
+    const stripFrontmatter = (raw) => raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
+    const skillMeta = {
+      name: 'excalidraw-design',
+      description: 'Design posters, illustrations, visual assets, sketch-to-image redraws, multi-layer RGBA depth '
+        + 'compositions, and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas.',
+      whenToUse: 'The user asks to design or create a poster, banner, promo visual, illustration, moodboard, sketch '
+        + 'redraw, or multi-layer RGBA decomposition on the Excalidraw canvas; or asks to draw, sketch, diagram, or '
+        + 'update a flow, architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, '
+        + 'pyramid, or Mermaid diagram in the Excalidraw canvas panel.',
+      invocation: { modelInvocable: true, userInvocable: true },
+    }
+    if (typeof skills.registerProvider === 'function') {
+      const providerName = 'dsh-excalidraw-canvas'
+      const candidate = {
+        ...skillMeta,
+        provider: providerName,
+        source: 'bundled',
+        rank: 600,
+        path: skillPath,
+        locator: skillPath,
+        resourceBase: { kind: 'directory', path: skillDir },
+      }
+      skills.registerProvider(() => ({
+        name: providerName,
+        list: () => Promise.resolve([candidate]),
+        async get(entry, options) {
+          const { rank: _rank, locator, ...summary } = entry
+          const targetPath = typeof locator === 'string' ? locator : skillPath
+          const raw = await readFile(targetPath, { encoding: 'utf8', signal: options?.signal })
+          return { ...summary, content: stripFrontmatter(raw) }
+        },
+      }))
+    } else if (typeof skills.register === 'function') {
+      skills.register({
+        ...skillMeta,
+        source: 'runtime',
+        path: skillPath,
+        resourceBase: { kind: 'directory', path: skillDir },
+        content: stripFrontmatter(initialRaw),
+      })
+    }
   })
 
   // ---------------------------------------------------------------------------

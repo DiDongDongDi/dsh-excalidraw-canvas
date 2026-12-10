@@ -93,7 +93,7 @@ dsh plugin --profile web add github:you/dsh-excalidraw-canvas
 | `test/` | `node:test` 自动化单元测试与宿主端到端测试（`npm test`） |
 | `assets/fonts/` | Excalidraw 的手写字体，由宿主提供 |
 | `locale/`、`icon.svg`、`docs/DETAIL.md` | 插件管理器的元数据 |
-| `skills/excalidraw-diagrams.md` | 作图规范，运行时注册为 `excalidraw-diagrams` 技能 |
+| `skills/excalidraw-design/SKILL.md` | 视觉设计与作图规范，注册为 `/excalidraw-design` 技能 |
 
 ## 构建与测试
 
@@ -134,7 +134,7 @@ npm run check:headless  # 后台无面板执行与导出端到端自检
 ## 作图约定
 
 图要「论证」而不是「陈列」：把文字遮住，结构本身还得说得出这件事。完整方法论在
-`skills/excalidraw-diagrams.md`——同构检验与教学检验、什么时候该上真实样例而不是占位符、
+`skills/excalidraw-design/SKILL.md`——同构检验与教学检验、什么时候该上真实样例而不是占位符、
 容器的成本与用字号承担层级、形状语义表、用线做结构，以及强制的
 画 → 导出 → `read_image` → 修 的循环。宿主把它注册成运行时技能，在这画画就会拿到。
 
@@ -162,7 +162,7 @@ npm run check:headless  # 后台无面板执行与导出端到端自检
 | `gantt` | 版本排期、项目甘特路线图 | 左侧分组轨道、顶部日期/周次刻度 + 虚线网格、圆角任务条、菱形里程碑、`today` 当前线与防遮挡依赖折线 |
 | `funnel` / `pyramid` | 转化漏斗、测试金字塔 | 闭合多边形手绘梯形（金字塔顶层为三角形）+ 右侧虚线引导指标标注（`description`） |
 
-画之前会自动推开重叠元素，显式 `x`/`y` 永远优先。完整作图方法论注册在运行时技能 `skills/excalidraw-diagrams.md`。
+画之前会自动推开重叠元素，显式 `x`/`y` 永远优先。完整视觉设计与作图方法论注册为 `/excalidraw-design` 技能（`skills/excalidraw-design/SKILL.md`）。
 
 ## 分组容器（`groups`：分层、分栏、嵌套子区与侧边栏）
 

@@ -80,7 +80,7 @@ you drag shapes and retype labels by hand, and each side sees the other's work.
   target to the bottom. The recommended modeling is still to end the branch in a
   node whose label states the action ("提示：格式错误 / 返回重试") — the shipped
   skill says so, and the tool description repeats the short version.
-- **A shipped skill.** The Host half registers `excalidraw-diagrams` as a runtime
+- **A shipped skill.** The Host half registers `excalidraw-design` as a bundled
   skill, so the authoring conventions (no retry loops, diamonds as questions,
   branch labels, draw → export → inspect) reach every agent that has the skill
   registry, without depending on `skill-filesystem` or a skills directory.

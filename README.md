@@ -83,7 +83,7 @@ profile's own `cordis.patch.yml` can override its config, for example
 | `test/` | Automated `node:test` unit & Host integration tests (`npm test`) |
 | `assets/fonts/` | Excalidraw's handwriting fonts, served by the Host |
 | `locale/`, `icon.svg`, `docs/DETAIL.md` | Plugin Manager metadata |
-| `skills/excalidraw-diagrams.md` | Authoring guide, registered at runtime as the `excalidraw-diagrams` skill |
+| `skills/excalidraw-design/SKILL.md` | Visual design & diagramming guide, registered as the `/excalidraw-design` skill |
 
 ## Build & Test
 
@@ -134,7 +134,7 @@ Canvas files can be ordinary `.excalidraw` JSON documents **or** self-contained 
 ## Authoring conventions
 
 A diagram has to argue, not label boxes: cover the text and the structure should
-still carry the idea. `skills/excalidraw-diagrams.md` holds the method — the
+still carry the idea. `skills/excalidraw-design/SKILL.md` holds the method — the
 isomorphism and teaching tests, when to reach for evidence instead of
 placeholders, container discipline with typography doing the hierarchy, a
 shape-meaning table, lines used as structure, and the mandatory

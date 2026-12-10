@@ -1056,7 +1056,7 @@ function renderPanel(props) {
    * @param multiplier - pixel scale, 2 for a crisp chat picture.
    * @returns the PNG blob.
    */
-  async function renderSelection(api, multiplier) {
+  async function renderSelection(api, multiplier, padding = 16) {
     const ids = new Set(Object.keys(api.getAppState()?.selectedElementIds ?? {}))
     const elements = selectionElements(api.getSceneElements(), ids)
     const known = api.getFiles?.() ?? {}
@@ -1075,7 +1075,7 @@ function renderPanel(props) {
         exportScale: multiplier,
       },
       files,
-      exportPadding: 16,
+      exportPadding: padding,
       getDimensions: (width, height) => ({
         width: Math.round(width * multiplier),
         height: Math.round(height * multiplier),
@@ -1152,6 +1152,67 @@ function renderPanel(props) {
     } catch {
       return false
     }
+  }
+
+  /**
+   * Insert plain text into DSH's conversation composer.
+   *
+   * DSH's composer is a Lexical `contenteditable` editor whose `PASTE_COMMAND`
+   * reads `clipboardData.getData('text/plain')` and updates editor & draft
+   * state cleanly. Falls back to `execCommand('insertText')` and legacy
+   * `<textarea>` composers.
+   * @param text - plain text brief to insert.
+   * @returns whether the composer accepted the text.
+   */
+  async function insertTextIntoComposer(text) {
+    const editable = document.querySelector('[data-composer-card] [contenteditable="true"], [data-composer-seat] [contenteditable="true"]')
+    if (editable instanceof HTMLElement) {
+      const before = editable.textContent ?? ''
+      const payload = before.trim().length > 0 ? `\n${text}` : text
+      const probe = text.slice(0, Math.min(24, text.length))
+      try {
+        editable.focus()
+        const selection = window.getSelection?.()
+        if (selection) {
+          const range = document.createRange()
+          range.selectNodeContents(editable)
+          range.collapse(false)
+          selection.removeAllRanges()
+          selection.addRange(range)
+        }
+        const data = new DataTransfer()
+        data.setData('text/plain', payload)
+        let event
+        try {
+          event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })
+        } catch {
+          event = new Event('paste', { bubbles: true, cancelable: true })
+        }
+        if (!event.clipboardData || event.clipboardData.getData('text/plain') !== payload) {
+          try { Object.defineProperty(event, 'clipboardData', { value: data }) } catch {}
+        }
+        editable.dispatchEvent(event)
+        await new Promise(resolve => window.requestAnimationFrame(() => resolve()))
+        if ((editable.textContent ?? '').includes(probe)) return true
+        if (typeof document.execCommand === 'function') {
+          document.execCommand('insertText', false, payload)
+          await new Promise(resolve => window.requestAnimationFrame(() => resolve()))
+          if ((editable.textContent ?? '').includes(probe)) return true
+        }
+      } catch {
+        // Fall through to legacy textarea / clipboard fallback.
+      }
+    }
+    const input = document.querySelector('[data-composer-card] textarea, [data-composer-seat] textarea')
+    if (input instanceof HTMLTextAreaElement) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      const nextVal = input.value ? `${input.value}\n${text}` : text
+      if (setter) setter.call(input, nextVal)
+      else input.value = nextVal
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    }
+    return false
   }
 
   /**
@@ -1356,15 +1417,29 @@ function renderPanel(props) {
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null) return false
     try {
-      const blob = await renderSelection(api, 2)
-      const dataBase64 = await base64Of(blob)
       const ids = Array.isArray(selectedIds) ? selectedIds.filter(Boolean) : []
       const primaryId = ids.length === 1 ? ids[0] : undefined
+      const picked = primaryId
+        ? api.getSceneElements().find(el => el.id === primaryId && !el.isDeleted)
+        : null
+      const canUseOriginal = picked?.type === 'image' && !picked.crop && !(picked.angle && Math.abs(picked.angle) > 0.001)
+      const originals = canUseOriginal ? await originalFilesOf(api) : null
+      let dataBase64
+      let mimeType = 'image/png'
+      if (originals !== null && originals.length === 1) {
+        dataBase64 = await base64Of(originals[0])
+        mimeType = originals[0].type || 'image/png'
+      } else {
+        // Rasterize sketches / mixed / cropped selections with zero padding so
+        // redraw never bakes an artificial white border around the reference.
+        const blob = await renderSelection(api, 2, 0)
+        dataBase64 = await base64Of(blob)
+      }
       const res = await canvasApi.generateImage({
         ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
         session: sessionRef.current,
         prompt: promptText,
-        reference: { dataBase64, mimeType: 'image/png', sourceRef: primaryId ? `element:${primaryId}` : 'selection' },
+        reference: { dataBase64, mimeType, sourceRef: primaryId ? `element:${primaryId}` : 'selection' },
         anchor: ids.length > 0 ? anchorMode : 'below',
         ...(ids.length === 1 ? { targetId: ids[0] } : {}),
         ...(ids.length > 1 ? { targetIds: ids } : {}),
@@ -1393,26 +1468,20 @@ function renderPanel(props) {
     try {
       const originals = await originalFilesOf(api)
       const files = originals ?? [
-        new File([await renderSelection(api, 2)], `excalidraw-split-${Date.now()}.png`, { type: 'image/png' }),
+        new File([await renderSelection(api, 2, 0)], `excalidraw-split-${Date.now()}.png`, { type: 'image/png' }),
       ]
       const watched = composerChanged(900)
       const dropped = dropIntoComposer(files)
       const landed = dropped && await watched
-      // Pre-fill the composer textarea if reachable, or put the brief on the clipboard.
-      const input = document.querySelector('[data-composer-card] textarea, [data-composer-seat] textarea')
-      if (input instanceof HTMLTextAreaElement) {
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
-        const nextVal = input.value ? `${input.value}\n${brief}` : brief
-        if (setter) setter.call(input, nextVal)
-        else input.value = nextVal
-        input.dispatchEvent(new Event('input', { bubbles: true }))
+      const textInserted = await insertTextIntoComposer(brief)
+      if (!textInserted) {
+        try {
+          await navigator.clipboard?.writeText?.(brief)
+        } catch {
+          // Clipboard is best effort.
+        }
       }
-      try {
-        await navigator.clipboard?.writeText?.(brief)
-      } catch {
-        // Clipboard is best effort.
-      }
-      flash(landed ? t('ai.splitSent') : t('ai.splitCopied'), 'info')
+      flash(landed && textInserted ? t('ai.splitSent') : t('ai.splitCopied'), 'info')
     } catch (error) {
       setFailure(`${t('send.failed')}: ${error.message}`)
     }
@@ -1526,7 +1595,7 @@ function renderPanel(props) {
                 exportScale: multiplier,
               },
               files: scopedFiles,
-              exportPadding: 16,
+              exportPadding: picked.length === 1 && picked[0].type === 'image' ? 0 : 16,
               getDimensions: (width, height) => ({
                 width: Math.round(width * multiplier),
                 height: Math.round(height * multiplier),
