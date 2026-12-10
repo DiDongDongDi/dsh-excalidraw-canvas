@@ -223,6 +223,22 @@ export function convertToExcalidrawElements(skeletons) {
       continue
     }
 
+    if (type === 'frame') {
+      const width = Number.isFinite(skeleton.width) ? skeleton.width : 320
+      const height = Number.isFinite(skeleton.height) ? skeleton.height : 240
+      const el = {
+        ...baseElement(skeleton, 'frame', width, height, now, order++),
+        name: typeof skeleton.name === 'string' ? skeleton.name : null,
+        strokeColor: skeleton.strokeColor ?? '#bbb',
+        backgroundColor: 'transparent',
+        roughness: 0,
+        roundness: null,
+      }
+      out.push(el)
+      byId.set(el.id, el)
+      continue
+    }
+
     if (type === 'image') {
       const width = Number.isFinite(skeleton.width) ? skeleton.width : 200
       const height = Number.isFinite(skeleton.height) ? skeleton.height : 200

@@ -28,6 +28,8 @@ import {
 } from './src/host/excalidraw-image.js'
 import { exportSceneHeadless } from './src/host/headless-export.js'
 import { commitWithRetry } from './src/host/guarded-write.js'
+import { publicImageConfig, resolveImageBackend, saveImageConfig, testImageBackend } from './src/host/image-settings.js'
+import { generateImagesBatch } from './src/host/image-generator.js'
 import { parseMermaid } from './mermaid.js'
 
 export const name = 'excalidraw'
@@ -43,6 +45,16 @@ export const Config = z.object({
   applyTimeoutMs: z.number().default(8000),
   /** Milliseconds an export waits for the open panel to produce the file. */
   exportTimeoutMs: z.number().default(20000),
+  /** Optional fallback Image Backend provider ("openai" | "gemini" | "command"). */
+  imageProvider: z.string().default(''),
+  /** Optional fallback Image Backend base URL. */
+  imageBaseUrl: z.string().default(''),
+  /** Optional fallback Image Backend model name. */
+  imageModel: z.string().default(''),
+  /** Optional fallback Image Backend API key (prefer $DSH_HOME image-settings.json). */
+  imageApiKey: z.string().default(''),
+  /** Maximum concurrent upstream image requests in a batch (1..6, default 3). */
+  imageConcurrency: z.number().default(3),
 })
 
 const ROUTE = '/plugins/dsh-excalidraw-canvas'
@@ -440,15 +452,25 @@ function summarize(scene) {
   }
   const nodes = elements
     .filter(element => element.type !== 'text' && element.type !== 'arrow' && element.type !== 'line')
-    .map(element => ({
-      id: element.id,
-      type: element.type,
-      label: labels.get(element.id) ?? '',
-      x: Math.round(element.x ?? 0),
-      y: Math.round(element.y ?? 0),
-      width: Math.round(element.width ?? 0),
-      height: Math.round(element.height ?? 0),
-    }))
+    .map(element => {
+      const prov = element.customData?.dshImage
+      const fallbackLabel = element.type === 'frame'
+        ? (typeof element.name === 'string' ? element.name : '')
+        : (prov && typeof prov === 'object'
+          ? [prov.layerId, prov.role, prov.prompt].filter(Boolean).join(' · ').slice(0, 80)
+          : '')
+      return {
+        id: element.id,
+        type: element.type,
+        label: labels.get(element.id) ?? fallbackLabel,
+        x: Math.round(element.x ?? 0),
+        y: Math.round(element.y ?? 0),
+        width: Math.round(element.width ?? 0),
+        height: Math.round(element.height ?? 0),
+        ...(element.frameId ? { frameId: element.frameId } : {}),
+        ...(prov && typeof prov === 'object' ? { provenance: prov } : {}),
+      }
+    })
   const edges = elements
     .filter(element => element.type === 'arrow' || element.type === 'line')
     .map(element => ({
@@ -474,7 +496,11 @@ function formatSummary(canvas, summary) {
   if (summary.nodes.length > 0) {
     lines.push('nodes:')
     for (const node of summary.nodes) {
-      lines.push(`- ${node.id} [${node.type}] "${node.label}" at (${node.x},${node.y}) ${node.width}x${node.height}`)
+      const extra = node.provenance
+        ? ` (${[node.provenance.backend, node.provenance.model, node.provenance.layerId].filter(Boolean).join('/')})`
+        : ''
+      const frameNote = node.frameId ? ` in ${node.frameId}` : ''
+      lines.push(`- ${node.id} [${node.type}] "${node.label}" at (${node.x},${node.y}) ${node.width}x${node.height}${frameNote}${extra}`)
     }
   }
   if (summary.edges.length > 0) {
@@ -848,6 +874,53 @@ export async function apply(ctx, config) {
     },
   }), 'dsh-excalidraw-canvas: export asset')
 
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/image-config`,
+    handler: async (request, response) => {
+      try {
+        if (request.method === 'GET') {
+          sendJson(response, 200, await publicImageConfig(config))
+          return
+        }
+        if (request.method !== 'POST') throw new HttpError(405, 'GET or POST required')
+        const body = await readBody(request)
+        sendJson(response, 200, await saveImageConfig(body, config))
+      } catch (error) {
+        sendJson(response, error.status ?? 400, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: image backend config')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/image-config/test`,
+    handler: async (request, response) => {
+      try {
+        if (request.method !== 'POST') throw new HttpError(405, 'POST required')
+        const body = await readBody(request)
+        sendJson(response, 200, await testImageBackend(config, body))
+      } catch (error) {
+        sendJson(response, error.status ?? 400, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: image backend probe')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/generate`,
+    handler: async (request, response) => {
+      try {
+        if (request.method !== 'POST') throw new HttpError(405, 'POST required')
+        const body = await readBody(request)
+        const result = await runGenerateOntoCanvas(body, body.session)
+        sendJson(response, result.applied ? 200 : (result.status ?? 400), result)
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: image generate')
+
   // The authoring conventions ship as a runtime skill: a skill directory on disk
   // is only discovered when the filesystem provider is mounted and configured,
   // while this registration reaches every agent that has `ctx.skills`.
@@ -1093,6 +1166,182 @@ export async function apply(ctx, config) {
     return { boxes, width: widest, height: rows.length * height + gap * (rows.length - 1) }
   }
 
+  /** Compute top-left `(x, y)` origin for an image block using one shared anchor rule. */
+  const resolveBlockOrigin = ({ anchor, bounds, hasContent, targetBox, blockWidth, blockHeight, gap, x, y }) => {
+    const originX = Number.isFinite(x)
+      ? x
+      : (anchor === 'replace' && targetBox !== null)
+        ? targetBox.x
+        : (anchor === 'beside' && targetBox !== null)
+          ? targetBox.x + targetBox.width + gap
+          : (anchor === 'right' && hasContent)
+            ? bounds.maxX + 64
+            : (anchor === 'origin' || !hasContent)
+              ? 0
+              : (bounds.minX + bounds.maxX) / 2 - blockWidth / 2
+    const originY = Number.isFinite(y)
+      ? y
+      : ((anchor === 'replace' || anchor === 'beside') && targetBox !== null)
+        ? targetBox.y
+        : (anchor === 'right' && hasContent)
+          ? (bounds.minY + bounds.maxY) / 2 - blockHeight / 2
+          : (anchor === 'origin' || !hasContent)
+            ? 0
+            : bounds.maxY + 64
+    return { x: originX, y: originY }
+  }
+
+  /**
+   * Build placements, optional Layer Frames (with shared-fileId stacked
+   * composite), and removeIds for inserting raster images onto a Canvas.
+   */
+  const planImagePlacements = (live, files, sizes, metadataList, options = {}) => {
+    const layout = options.layout ?? 'row'
+    const anchor = options.anchor ?? 'below'
+    const targetIdList = [
+      ...(typeof options.targetId === 'string' && options.targetId !== '' ? [options.targetId] : []),
+      ...(Array.isArray(options.targetIds) ? options.targetIds.map(String).filter(Boolean) : []),
+    ]
+    const targetElements = targetIdList.length > 0
+      ? live.filter(element => targetIdList.includes(element.id))
+      : []
+    const targetBox = targetElements.length > 0
+      ? (() => {
+        const box = targetElements.reduce((acc, el) => ({
+          minX: Math.min(acc.minX, el.x ?? 0),
+          minY: Math.min(acc.minY, el.y ?? 0),
+          maxX: Math.max(acc.maxX, (el.x ?? 0) + (el.width ?? 0)),
+          maxY: Math.max(acc.maxY, (el.y ?? 0) + (el.height ?? 0)),
+        }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+        return { x: box.minX, y: box.minY, width: Math.max(1, box.maxX - box.minX), height: Math.max(1, box.maxY - box.minY) }
+      })()
+      : null
+
+    const bounds = live.reduce((box, element) => ({
+      minX: Math.min(box.minX, element.x ?? 0),
+      minY: Math.min(box.minY, element.y ?? 0),
+      maxX: Math.max(box.maxX, (element.x ?? 0) + (element.width ?? 0)),
+      maxY: Math.max(box.maxY, (element.y ?? 0) + (element.height ?? 0)),
+    }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+    const hasContent = Number.isFinite(bounds.minX)
+
+    const defaultHeight = targetBox !== null && (anchor === 'replace' || anchor === 'beside')
+      ? Math.round(targetBox.height)
+      : 420
+    const height = Math.min(1200, Math.max(80, Math.round(options.height ?? defaultHeight)))
+    const gap = Math.min(400, Math.max(4, Math.round(options.gap ?? 44)))
+
+    const customDataFor = (index) => {
+      const prov = metadataList[index]?.provenance
+      if (!prov || typeof prov !== 'object') return undefined
+      const cleaned = {}
+      for (const key of ['prompt', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt']) {
+        if (prov[key] !== undefined && prov[key] !== null && prov[key] !== '') cleaned[key] = prov[key]
+      }
+      if (cleaned.createdAt === undefined) cleaned.createdAt = new Date().toISOString()
+      return Object.keys(cleaned).length > 0 ? { dshImage: cleaned } : undefined
+    }
+
+    const removeIds = anchor === 'replace' && targetElements.length > 0
+      ? targetElements.map(el => el.id)
+      : []
+
+    if (layout === 'stack') {
+      const boxWidths = sizes.map(size => Math.round(height * (size.width / size.height) * 10) / 10)
+      const blockWidth = Math.max(...boxWidths)
+      const origin = resolveBlockOrigin({ anchor, bounds, hasContent, targetBox, blockWidth, blockHeight: height, gap, x: options.x, y: options.y })
+      const placements = sizes.map((_size, index) => ({
+        id: `image-${randomUUID().slice(0, 8)}`,
+        fileId: files[index].id,
+        x: Math.round(origin.x * 10) / 10,
+        y: Math.round(origin.y * 10) / 10,
+        width: anchor === 'replace' && targetBox !== null && sizes.length === 1 ? targetBox.width : boxWidths[index],
+        height: anchor === 'replace' && targetBox !== null && sizes.length === 1 ? targetBox.height : height,
+        ...(customDataFor(index) ? { customData: customDataFor(index) } : {}),
+      }))
+      return { placements, frames: [], removeIds }
+    }
+
+    if (layout === 'frames') {
+      const includeComposite = options.includeComposite !== false && sizes.length > 1
+      const compositeLabel = typeof options.compositeLabel === 'string' && options.compositeLabel.trim() !== ''
+        ? options.compositeLabel.trim()
+        : 'Composite'
+      const cellW = Math.max(...sizes.map(size => Math.round(height * (size.width / size.height) * 10) / 10))
+      const totalFrames = sizes.length + (includeComposite ? 1 : 0)
+      const totalWidth = totalFrames * cellW + gap * (totalFrames - 1)
+      const origin = resolveBlockOrigin({ anchor, bounds, hasContent, targetBox, blockWidth: totalWidth, blockHeight: height, gap, x: options.x, y: options.y })
+
+      const frames = []
+      const placements = []
+      for (let index = 0; index < sizes.length; index += 1) {
+        const fx = Math.round((origin.x + index * (cellW + gap)) * 10) / 10
+        const fy = Math.round(origin.y * 10) / 10
+        const frameId = `frame-${randomUUID().slice(0, 8)}`
+        const meta = metadataList[index] ?? {}
+        const name = meta.label || meta.provenance?.layerId || `Layer ${index + 1}`
+        frames.push({ id: frameId, name, x: fx, y: fy, width: cellW, height })
+        const w = Math.round(height * (sizes[index].width / sizes[index].height) * 10) / 10
+        const customData = customDataFor(index)
+        placements.push({
+          id: `image-${randomUUID().slice(0, 8)}`,
+          fileId: files[index].id,
+          frameId,
+          x: Math.round((fx + (cellW - w) / 2) * 10) / 10,
+          y: fy,
+          width: w,
+          height,
+          ...(customData ? { customData } : {}),
+        })
+      }
+
+      if (includeComposite) {
+        const compX = Math.round((origin.x + sizes.length * (cellW + gap)) * 10) / 10
+        const compY = Math.round(origin.y * 10) / 10
+        const compFrameId = `frame-${randomUUID().slice(0, 8)}`
+        frames.push({ id: compFrameId, name: compositeLabel, x: compX, y: compY, width: cellW, height })
+        const compositeIndices = sizes
+          .map((_s, idx) => idx)
+          .filter(idx => metadataList[idx]?.excludeFromComposite !== true)
+        for (const index of compositeIndices) {
+          const w = Math.round(height * (sizes[index].width / sizes[index].height) * 10) / 10
+          const customData = customDataFor(index)
+          placements.push({
+            id: `image-${randomUUID().slice(0, 8)}`,
+            fileId: files[index].id,
+            frameId: compFrameId,
+            x: Math.round((compX + (cellW - w) / 2) * 10) / 10,
+            y: compY,
+            width: w,
+            height,
+            ...(customData ? { customData } : {}),
+          })
+        }
+      }
+      return { placements, frames, removeIds }
+    }
+
+    // Standard row / grid layouts (plus beside / replace / explicit x,y).
+    const columns = layout === 'grid' ? Math.min(6, Math.max(1, Math.round(options.columns ?? 3))) : sizes.length
+    const plan = layoutImages(sizes, { height, gap, columns, centreX: 0, topY: 0 })
+    const origin = resolveBlockOrigin({ anchor, bounds, hasContent, targetBox, blockWidth: plan.width, blockHeight: plan.height, gap, x: options.x, y: options.y })
+    const { boxes } = layoutImages(sizes, { height, gap, columns, centreX: origin.x + plan.width / 2, topY: origin.y })
+    const placements = boxes.map((box, index) => {
+      const customData = customDataFor(index)
+      const replacedSingle = anchor === 'replace' && targetBox !== null && boxes.length === 1
+      return {
+        id: `image-${randomUUID().slice(0, 8)}`,
+        fileId: files[index].id,
+        x: replacedSingle ? targetBox.x : box.x,
+        y: replacedSingle ? targetBox.y : box.y,
+        width: replacedSingle ? targetBox.width : box.width,
+        height: replacedSingle ? targetBox.height : box.height,
+        ...(customData ? { customData } : {}),
+      }
+    })
+    return { placements, frames: [], removeIds }
+  }
+
   /**
    * Queue a diagram operation and report what the browser did.
    * @param canvas - canvas name.
@@ -1212,7 +1461,12 @@ export async function apply(ctx, config) {
         for (const fileEntry of op.files ?? []) {
           if (fileEntry?.id) files[fileEntry.id] = fileEntry
         }
-        const added = hostImageElements(op.placements ?? [])
+        const removeIds = new Set(Array.isArray(op.removeIds) ? op.removeIds : [])
+        if (removeIds.size > 0) {
+          elements = elements.filter(element => !removeIds.has(element.id) && !removeIds.has(element.containerId))
+          detail.removed = removeIds.size
+        }
+        const added = hostImageElements(op.placements ?? [], op.frames ?? [])
         elements = [...elements, ...added]
         detail.added = added.length
       } else if (op.kind === 'clear') {
@@ -1233,8 +1487,10 @@ export async function apply(ctx, config) {
     }
   }
 
-  const dispatch = async (canvas, op, timeoutMs, session) => {
-    const identity = identityOf({ name: canvas, session })
+  const dispatch = async (targetOrName, op, timeoutMs, session) => {
+    const identity = typeof targetOrName === 'string'
+      ? identityOf({ name: targetOrName, session })
+      : (targetOrName?.key && targetOrName?.file ? targetOrName : identityOf({ name: targetOrName?.name, path: targetOrName?.path, session }))
     if (isPanelActive(identity.key)) {
       const id = enqueue(identity.key, op)
       requestOpen(identity)
@@ -1691,43 +1947,71 @@ export async function apply(ctx, config) {
     },
   })), 'dsh-excalidraw-canvas: edit tool')
 
+  const provenanceShape = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      prompt: { type: 'string', description: 'Prompt used to produce this image.' },
+      backend: { type: 'string', description: 'Image Backend provider name (e.g. "gemini", "openai", "command", or external tool).' },
+      model: { type: 'string', description: 'Model identifier.' },
+      layerId: { type: 'string', description: 'Layer id such as "L1", "L2", or "Original".' },
+      role: { type: 'string', description: 'Semantic role such as "background", "midground", "subject", or "foreground".' },
+      z: { type: 'number', description: 'Depth Z value for layer ordering.' },
+      sourceRef: { type: 'string', description: 'Reference image or source id.' },
+      createdAt: { type: 'string', description: 'ISO timestamp.' },
+    },
+  }
+
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'excalidraw_add_images',
     description:
-      'Place images - screenshots, photos, exported charts - on an Excalidraw canvas. The bytes are read from '
-      + 'a file in the workspace (or from an image the user attached to the conversation) and embedded in the '
-      + 'document, so the .excalidraw file stays self-contained. Do not compute positions: the tool scales every '
-      + 'image to one shared height, keeps an equal gap between them, and anchors the block below the existing '
-      + 'content. Use layout "grid" with `columns` when a single row would be wider than the canvas is tall. '
-      + 'To caption or annotate them afterwards, use excalidraw_edit with an explicit x/y.',
+      'Place images - screenshots, photos, AI-generated artwork, or RGBA depth layers - on an Excalidraw Canvas. '
+      + 'Reads bytes from workspace files or DSH conversation attachments and embeds them in scene.files so the Canvas '
+      + 'stays self-contained. Supports row, grid, frames (one named Layer Frame per image plus optional zero-duplication '
+      + 'stacked composite frame), stack, beside/replace targeting an existing element, explicit x/y, and customData Image Provenance.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Canvas name without the .excalidraw extension.' },
+      name: { type: 'string', required: true, description: 'Canvas name (without .excalidraw, or explicit .excalidraw.png/.excalidraw.svg).' },
       images: {
         type: 'array',
         required: true,
-        description: 'Images to place, in reading order.',
+        description: 'Images to place, in reading or z-order.',
         items: {
           type: 'object',
           additionalProperties: false,
           properties: {
             path: { type: 'string', description: 'png/jpeg/webp/gif file: workspace-relative or absolute.' },
             attachmentId: { type: 'string', description: 'Conversation attachment id ("sha256:..."), instead of a path.' },
+            label: { type: 'string', description: 'Optional Layer Frame title when layout is "frames".' },
+            excludeFromComposite: { type: 'boolean', description: 'When true in "frames" layout (e.g. Original reference plate), omit from the stacked composite frame.' },
+            provenance: provenanceShape,
           },
         },
       },
       layout: {
         type: 'string',
-        enum: ['row', 'grid'],
-        description: 'row (default) puts every image on one line; grid wraps after `columns` images.',
+        enum: ['row', 'grid', 'frames', 'stack'],
+        description: 'row (default), grid (wraps after columns), frames (named Layer Frames + optional composite), or stack (identical coordinates).',
+      },
+      includeComposite: {
+        type: 'boolean',
+        description: 'For layout "frames": append a rightmost composite Layer Frame stacking all layers via shared fileIds (default true when >1 image).',
+      },
+      compositeLabel: {
+        type: 'string',
+        description: 'Optional title for the composite Layer Frame (default "Composite").',
       },
       columns: { type: 'integer', description: 'Images per row for layout "grid", 1 to 6; default 3.' },
       height: { type: 'number', description: 'Shared height in canvas units, default 420; widths follow the aspect ratio.' },
-      gap: { type: 'number', description: 'Space between images, and between grid rows; default 44.' },
+      gap: { type: 'number', description: 'Space between images, frames, or grid rows; default 44.' },
       anchor: {
         type: 'string',
-        enum: ['below', 'right', 'origin'],
-        description: 'Where the block starts: below the existing content (default), to its right, or at the origin.',
+        enum: ['below', 'right', 'origin', 'beside', 'replace'],
+        description: 'Where the block starts: below existing content (default), right, origin, beside targetId, or replace targetId.',
       },
+      targetId: { type: 'string', description: 'Existing element id for anchor "beside" or "replace".' },
+      targetIds: { type: 'array', items: { type: 'string' }, description: 'Multiple element ids whose combined bounding box anchors "beside" or "replace".' },
+      x: { type: 'number', description: 'Optional explicit scene x coordinate.' },
+      y: { type: 'number', description: 'Optional explicit scene y coordinate.' },
     },
     output: {
       schema: {
@@ -1801,44 +2085,733 @@ export async function apply(ctx, config) {
       }
 
       const live = (document.scene?.elements ?? []).filter(element => element.isDeleted !== true)
-      const bounds = live.reduce((box, element) => ({
-        minX: Math.min(box.minX, element.x),
-        minY: Math.min(box.minY, element.y),
-        maxX: Math.max(box.maxX, element.x + element.width),
-        maxY: Math.max(box.maxY, element.y + element.height),
-      }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
-      const hasContent = Number.isFinite(bounds.minX)
-      const height = Math.min(1200, Math.max(80, Math.round(args.height ?? 420)))
-      const gap = Math.min(400, Math.max(4, Math.round(args.gap ?? 44)))
-      const columns = args.layout === 'grid' ? Math.min(6, Math.max(1, Math.round(args.columns ?? 3))) : sizes.length
-      const plan = layoutImages(sizes, { height, gap, columns, centreX: 0, topY: 0 })
-      const anchor = args.anchor ?? 'below'
-      const centreX = anchor === 'right' && hasContent ? bounds.maxX + 64 + plan.width / 2
-        : hasContent ? (bounds.minX + bounds.maxX) / 2
-          : plan.width / 2
-      const topY = anchor === 'below' && hasContent ? bounds.maxY + 64
-        : anchor === 'right' && hasContent ? (bounds.minY + bounds.maxY) / 2 - plan.height / 2
-          : 0
-      const { boxes } = layoutImages(sizes, { height, gap, columns, centreX, topY })
-      const placements = boxes.map((box, index) => ({
-        id: `image-${randomUUID().slice(0, 8)}`,
-        fileId: files[index].id,
-        ...box,
-      }))
+      const planned = planImagePlacements(live, files, sizes, entries, {
+        layout: args.layout,
+        anchor: args.anchor,
+        targetId: args.targetId,
+        targetIds: args.targetIds,
+        x: args.x,
+        y: args.y,
+        height: args.height,
+        gap: args.gap,
+        columns: args.columns,
+        includeComposite: args.includeComposite,
+        compositeLabel: args.compositeLabel,
+      })
 
-      const outcome = await dispatch(canvas, { kind: 'images', files, placements }, config.applyTimeoutMs, session)
-      const shape = args.layout === 'grid' ? `${columns}-column grid` : 'row'
-      const where = anchor === 'right' ? 'to the right of the existing content'
-        : anchor === 'origin' ? 'at the scene origin'
-          : 'below the existing content'
+      const outcome = await dispatch(canvas, {
+        kind: 'images',
+        files,
+        placements: planned.placements,
+        frames: planned.frames,
+        removeIds: planned.removeIds,
+      }, config.applyTimeoutMs, session)
+      const layoutLabel = args.layout === 'frames'
+        ? `${planned.frames.length} Layer Frames`
+        : args.layout === 'stack'
+          ? 'stacked layers'
+          : args.layout === 'grid'
+            ? `${Math.min(6, Math.max(1, Math.round(args.columns ?? 3)))}-column grid`
+            : 'row'
       return describeOutcome(outcome, canvas, {
-        done: `Placed ${placements.length} image${placements.length === 1 ? '' : 's'} on canvas "${canvas}" `
-          + `as a ${shape} at ${height}px high with ${gap}px gaps, ${where}.`,
+        done: `Placed ${files.length} image${files.length === 1 ? '' : 's'} on canvas "${canvas}" as ${layoutLabel}.`,
         failed: 'The open Excalidraw panel refused the operation',
-        queued: `Queued ${placements.length} images for canvas "${canvas}"; they appear when the panel is open.`,
+        queued: `Queued ${files.length} images for canvas "${canvas}"; they appear when the panel is open.`,
       })
     },
   })), 'dsh-excalidraw-canvas: images tool')
+
+  /** Expand an element id set with bound text labels and connectors between selected endpoints. */
+  const expandScopedElements = (all, idSet) => {
+    const wanted = new Set(idSet)
+    for (const el of all) {
+      if (el?.isDeleted !== true && el.type === 'text' && el.containerId && idSet.has(el.containerId)) {
+        wanted.add(el.id)
+      }
+    }
+    for (const el of all) {
+      if (el?.isDeleted !== true && (el.type === 'arrow' || el.type === 'line')) {
+        const from = el.startBinding?.elementId
+        const to = el.endBinding?.elementId
+        if (from && to && idSet.has(from) && idSet.has(to)) wanted.add(el.id)
+      }
+    }
+    return all.filter(el => el?.isDeleted !== true && wanted.has(el.id))
+  }
+
+  /**
+   * Capture a Selection Snapshot on demand: prefers the live open panel via
+   * `/api/ops`, falling back to headless Chrome when explicit `elementIds` or
+   * `frameId` are requested while the panel is closed.
+   */
+  const captureSelectionSnapshot = async (identity, options = {}) => {
+    const scale = Math.min(4, Math.max(1, Math.round(options.scale ?? 2)))
+    const elementIds = Array.isArray(options.elementIds) && options.elementIds.length > 0
+      ? options.elementIds.map(String)
+      : undefined
+    const frameId = typeof options.frameId === 'string' && options.frameId.trim() !== ''
+      ? options.frameId.trim()
+      : undefined
+
+    if (isPanelActive(identity.key)) {
+      const id = enqueue(identity.key, { kind: 'snapshot', scale, elementIds, frameId })
+      const outcome = await waitForApply(identity.key, [id], config.exportTimeoutMs)
+      if (outcome.answered === true && outcome.applied === true && outcome.detail) {
+        if (outcome.detail.empty === true) {
+          return { ok: true, empty: true, panelClosed: false, elements: [] }
+        }
+        if (typeof outcome.detail.pngBase64 === 'string' && outcome.detail.pngBase64 !== '') {
+          const bytes = Buffer.from(outcome.detail.pngBase64, 'base64')
+          const dims = imageSize(bytes, 'image/png')
+          return {
+            ok: true,
+            empty: false,
+            bytes,
+            mediaType: 'image/png',
+            width: outcome.detail.width ?? dims?.width ?? 0,
+            height: outcome.detail.height ?? dims?.height ?? 0,
+            bounds: outcome.detail.bounds ?? null,
+            elements: Array.isArray(outcome.detail.elements) ? outcome.detail.elements : [],
+          }
+        }
+      }
+      settle(identity.key, [id], { applied: false, detail: null })
+    }
+
+    if (elementIds === undefined && frameId === undefined) {
+      return { ok: true, empty: true, panelClosed: true, elements: [] }
+    }
+
+    const document = await readDocument(identity.file)
+    if (!document.exists || document.scene === null) {
+      throw new Error(`canvas "${identity.name}" does not exist`)
+    }
+    const all = Array.isArray(document.scene.elements) ? document.scene.elements.filter(e => e?.isDeleted !== true) : []
+    const requested = new Set()
+    if (elementIds !== undefined) {
+      for (const id of elementIds) requested.add(id)
+    } else if (frameId !== undefined) {
+      for (const el of all) {
+        if (el.id === frameId || el.frameId === frameId) requested.add(el.id)
+      }
+    }
+    const picked = expandScopedElements(all, requested)
+    if (picked.length === 0) {
+      return { ok: true, empty: true, panelClosed: true, elements: [] }
+    }
+
+    const labels = new Map()
+    for (const el of picked) {
+      if (el.type === 'text' && el.containerId) labels.set(el.containerId, el.originalText ?? el.text ?? '')
+    }
+    const elementSummaries = picked
+      .filter(el => !(el.type === 'text' && el.containerId))
+      .map(el => ({
+        id: el.id,
+        type: el.type,
+        label: el.type === 'frame'
+          ? (el.name ?? '')
+          : (el.type === 'text' ? (el.originalText ?? el.text ?? '') : (labels.get(el.id) ?? '')),
+        ...(el.customData?.dshImage ? { provenance: el.customData.dshImage } : {}),
+      }))
+    const bounds = picked.reduce((box, el) => ({
+      minX: Math.min(box.minX, el.x ?? 0),
+      minY: Math.min(box.minY, el.y ?? 0),
+      maxX: Math.max(box.maxX, (el.x ?? 0) + (el.width ?? 0)),
+      maxY: Math.max(box.maxY, (el.y ?? 0) + (el.height ?? 0)),
+    }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+
+    const scopedFiles = {}
+    const allFiles = document.scene.files ?? {}
+    for (const el of picked) {
+      if (el.type === 'image' && el.fileId && allFiles[el.fileId]) scopedFiles[el.fileId] = allFiles[el.fileId]
+    }
+    const rendered = await exportSceneHeadless({
+      scene: { ...document.scene, elements: picked, files: scopedFiles },
+      format: 'png',
+      scale,
+      packageDir: PACKAGE_DIR,
+      timeoutMs: config.exportTimeoutMs,
+    })
+    if (rendered.ok !== true) {
+      return {
+        ok: false,
+        empty: false,
+        reason: rendered.reason,
+        elements: elementSummaries,
+        bounds: Number.isFinite(bounds.minX) ? bounds : null,
+      }
+    }
+    const dims = imageSize(rendered.bytes, 'image/png')
+    return {
+      ok: true,
+      empty: false,
+      bytes: rendered.bytes,
+      mediaType: 'image/png',
+      width: dims?.width ?? 0,
+      height: dims?.height ?? 0,
+      bounds: Number.isFinite(bounds.minX) ? bounds : null,
+      elements: elementSummaries,
+    }
+  }
+
+  /** Format a compact Selection Snapshot text digest for the agent. */
+  const formatSnapshotDigest = (canvas, elements, bounds) => {
+    const lines = [`Selection Snapshot of "${canvas}" (${elements.length} element${elements.length === 1 ? '' : 's'})`]
+    if (bounds) {
+      lines.push(`bounds: (${Math.round(bounds.minX)},${Math.round(bounds.minY)}) -> (${Math.round(bounds.maxX)},${Math.round(bounds.maxY)})`)
+    }
+    for (const el of elements) {
+      const prov = el.provenance
+        ? ` | provenance: ${[el.provenance.backend, el.provenance.model, el.provenance.layerId, el.provenance.prompt].filter(Boolean).join(' · ')}`
+        : ''
+      lines.push(`- ${el.id} [${el.type}] "${el.label ?? ''}"${prov}`)
+    }
+    return lines.join('\n')
+  }
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'excalidraw_view_selection',
+    description:
+      'Capture a fresh Selection Snapshot (rendered PNG image + element/provenance summary) from a Canvas. '
+      + 'When the Canvas panel is open, captures whatever the user currently selected (or explicit elementIds/frameId). '
+      + 'When the panel is closed, pass elementIds or frameId to render those elements via headless Chrome.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Canvas name (without .excalidraw, or explicit .excalidraw.png/.excalidraw.svg).' },
+      elementIds: { type: 'array', items: { type: 'string' }, description: 'Optional explicit element ids to snapshot instead of the current selection.' },
+      frameId: { type: 'string', description: 'Optional Layer Frame id to snapshot.' },
+      scale: { type: 'integer', description: 'PNG scale multiplier 1..4 (default 2).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          hasSnapshot: { type: 'boolean', required: true },
+          selectedCount: { type: 'integer', required: true },
+          digest: { type: 'string', required: true },
+          snapshotPath: { type: 'string' },
+          attachment: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              attachmentId: { type: 'string', required: true },
+              mediaType: { type: 'string', required: true },
+              bytes: { type: 'integer', required: true },
+              width: { type: 'integer', required: true },
+              height: { type: 'integer', required: true },
+              name: { type: 'string' },
+            },
+          },
+        },
+      },
+      render: (_args, value) => {
+        if (value.attachment) {
+          return [
+            { type: 'text', text: `${value.digest}\nThe Selection Snapshot PNG is attached below.` },
+            { type: 'image', attachment: value.attachment },
+          ]
+        }
+        return [{ type: 'text', text: value.digest }]
+      },
+    },
+    async execute(args, exec) {
+      const session = exec?.agent?.session?.id
+      const target = resolveTarget(ctx, config, { name: args.name, session })
+      const snapshot = await captureSelectionSnapshot(target, {
+        elementIds: args.elementIds,
+        frameId: args.frameId,
+        scale: args.scale,
+      })
+
+      if (snapshot.empty === true) {
+        const msg = snapshot.panelClosed
+          ? `Canvas "${target.name}" has no open panel to read an active selection from. Open the Canvas panel and select elements, or pass explicit elementIds/frameId.`
+          : `Nothing is currently selected on Canvas "${target.name}". Ask the user to select the elements or sketch on the Canvas, then retry.`
+        return { hasSnapshot: false, selectedCount: 0, digest: msg }
+      }
+
+      const digest = formatSnapshotDigest(target.name, snapshot.elements, snapshot.bounds)
+      if (snapshot.ok !== true || !snapshot.bytes) {
+        return {
+          hasSnapshot: false,
+          selectedCount: snapshot.elements.length,
+          digest: `${digest}\nCould not render PNG (${snapshot.reason ?? 'unknown error'}).`,
+        }
+      }
+
+      const attachments = ctx.get('attachments')
+      if (attachments && typeof attachments.saveImage === 'function') {
+        const ref = await attachments.saveImage({
+          data: snapshot.bytes,
+          mediaType: 'image/png',
+          name: `${stripCanvasExt(target.name)}-selection.png`,
+        })
+        return {
+          hasSnapshot: true,
+          selectedCount: snapshot.elements.length,
+          digest,
+          attachment: {
+            attachmentId: ref.attachmentId,
+            mediaType: ref.mediaType,
+            bytes: ref.bytes,
+            width: ref.width,
+            height: ref.height,
+            ...(ref.name ? { name: ref.name } : {}),
+          },
+        }
+      }
+
+      const outFile = join(dirname(target.file), `${stripCanvasExt(target.name)}.selection.png`)
+      await mkdir(dirname(outFile), { recursive: true })
+      await writeFile(outFile, snapshot.bytes)
+      return {
+        hasSnapshot: true,
+        selectedCount: snapshot.elements.length,
+        digest: `${digest}\nSaved snapshot PNG to ${outFile}`,
+        snapshotPath: outFile,
+      }
+    },
+  })), 'dsh-excalidraw-canvas: view selection tool')
+
+  /**
+   * Resolve a generation reference (`"selection"`, `{ elementId }`, `{ path }`,
+   * `{ attachmentId }`, or `{ dataBase64, mimeType }`) into `{ bytes, mimeType, sourceRef }`.
+   */
+  const resolveGenerationReference = async (target, reference) => {
+    if (reference === undefined || reference === null || reference === '') return []
+    const list = Array.isArray(reference) ? reference : [reference]
+    const out = []
+    for (const entry of list) {
+      if (entry === 'selection' || entry?.selection === true) {
+        const snap = await captureSelectionSnapshot(target, { scale: 2 })
+        if (snap.empty || !snap.bytes) {
+          throw new Error(`Cannot use "selection" as reference: no active selection on Canvas "${target.name}".`)
+        }
+        out.push({ bytes: snap.bytes, mimeType: snap.mediaType ?? 'image/png', sourceRef: 'selection' })
+        continue
+      }
+      if (typeof entry?.dataBase64 === 'string' && entry.dataBase64 !== '') {
+        const bytes = Buffer.from(entry.dataBase64, 'base64')
+        out.push({ bytes, mimeType: entry.mimeType ?? sniffImage(bytes) ?? 'image/png', sourceRef: entry.sourceRef ?? 'selection' })
+        continue
+      }
+      if (typeof entry?.elementId === 'string' && entry.elementId !== '') {
+        const doc = await readDocument(target.file)
+        const el = (doc.scene?.elements ?? []).find(e => e?.isDeleted !== true && e.id === entry.elementId)
+        if (el && el.type === 'image' && el.fileId && doc.scene?.files?.[el.fileId]?.dataURL) {
+          const fileObj = doc.scene.files[el.fileId]
+          const b64 = String(fileObj.dataURL).split(',')[1] ?? ''
+          const bytes = Buffer.from(b64, 'base64')
+          out.push({ bytes, mimeType: fileObj.mimeType ?? sniffImage(bytes) ?? 'image/png', sourceRef: `element:${el.id}` })
+        } else {
+          const snap = await captureSelectionSnapshot(target, { elementIds: [entry.elementId], scale: 2 })
+          if (snap.empty || !snap.bytes) {
+            throw new Error(`Cannot resolve reference element "${entry.elementId}" on Canvas "${target.name}".`)
+          }
+          out.push({ bytes: snap.bytes, mimeType: snap.mediaType ?? 'image/png', sourceRef: `element:${entry.elementId}` })
+        }
+        continue
+      }
+      if (typeof entry?.attachmentId === 'string' && entry.attachmentId !== '') {
+        const file = await attachmentPath(entry.attachmentId)
+        if (!file) throw new Error(`No stored image for attachment ${entry.attachmentId}.`)
+        const raw = await readFile(file)
+        const mimeType = sniffImage(raw)
+        if (!mimeType) throw new Error(`Attachment ${entry.attachmentId} is not a supported raster image.`)
+        out.push({ bytes: raw, mimeType, sourceRef: entry.attachmentId })
+        continue
+      }
+      const rawPath = typeof entry === 'string' ? entry : entry?.path
+      if (typeof rawPath === 'string' && rawPath !== '') {
+        const file = resolve(target.root, rawPath)
+        const raw = await readFile(file)
+        const mimeType = sniffImage(raw)
+        if (!mimeType) throw new Error(`${basename(file)} is not a supported raster image.`)
+        out.push({ bytes: raw, mimeType, sourceRef: rawPath })
+      }
+    }
+    return out
+  }
+
+  /**
+   * Shared Host pipeline for `excalidraw_generate_image` and `POST /api/generate`.
+   */
+  const runGenerateOntoCanvas = async (args, session) => {
+    const target = resolveTarget(ctx, config, { name: args.name, path: args.path, session })
+    const canvas = target.name
+
+    let resolvedBackend
+    try {
+      resolvedBackend = await resolveImageBackend(config, args.profile ?? null)
+    } catch (error) {
+      return { applied: false, status: 400, summary: String(error?.message ?? error), placed: [], failed: [] }
+    }
+    if (!resolvedBackend.configured) {
+      return {
+        applied: false,
+        status: 400,
+        summary: 'No Image Backend is configured. Configure provider, baseUrl, model, and apiKey in the Canvas AI settings (or $DSH_HOME/excalidraw-canvas/image-settings.json), or call an external MCP/image tool and place its output with excalidraw_add_images.',
+        placed: [],
+        failed: [],
+      }
+    }
+
+    const items = Array.isArray(args.items) && args.items.length > 0
+      ? args.items
+      : (typeof args.prompt === 'string' && args.prompt.trim() !== ''
+        ? [{
+          prompt: args.prompt.trim(),
+          label: args.label,
+          layerId: args.layerId,
+          role: args.role,
+          z: args.z,
+          aspectRatio: args.aspectRatio,
+          transparent: args.transparent,
+          size: args.size,
+          quality: args.quality,
+        }]
+        : [])
+    if (items.length === 0) {
+      return { applied: false, status: 400, summary: 'Provide either "prompt" or a non-empty "items" array.', placed: [], failed: [] }
+    }
+
+    let references = []
+    try {
+      references = await resolveGenerationReference(target, args.reference)
+    } catch (error) {
+      return { applied: false, status: 400, summary: String(error?.message ?? error), placed: [], failed: [] }
+    }
+
+    const backend = resolvedBackend.backend
+    const sourceRef = references.map(r => r.sourceRef).join(', ') || undefined
+    const preparedItems = items.map(entry => ({
+      ...entry,
+      aspectRatio: entry.aspectRatio ?? args.aspectRatio,
+      transparent: entry.transparent ?? args.transparent,
+      size: entry.size ?? args.size,
+      quality: entry.quality ?? args.quality,
+    }))
+
+    const batchOutcomes = await generateImagesBatch({
+      backend,
+      items: preparedItems,
+      references,
+      concurrency: args.concurrency ?? resolvedBackend.concurrency,
+    })
+
+    const generatedFiles = []
+    const generatedSizes = []
+    const metadataList = []
+    const placedSummary = []
+    const failedSummary = []
+    const exportedLayers = []
+
+    const placementLayout = args.placement ?? args.layout ?? 'row'
+    let originalOffset = 0
+    if (args.includeOriginal === true && placementLayout === 'frames' && references.length > 0) {
+      const ref0 = references[0]
+      const mimeType = ref0.mimeType || sniffImage(ref0.bytes) || 'image/png'
+      const dims = imageSize(ref0.bytes, mimeType) ?? { width: 1024, height: 1024 }
+      const fileId = `image:${randomUUID().slice(0, 8)}`
+      generatedFiles.push({
+        id: fileId,
+        mimeType,
+        dataURL: `data:${mimeType};base64,${ref0.bytes.toString('base64')}`,
+        created: Date.now(),
+      })
+      generatedSizes.push(dims)
+      metadataList.push({
+        label: 'Original',
+        excludeFromComposite: true,
+        provenance: {
+          layerId: 'Original',
+          role: 'original',
+          ...(sourceRef ? { sourceRef } : {}),
+          createdAt: new Date().toISOString(),
+        },
+      })
+      originalOffset = 1
+    }
+
+    for (const outcome of batchOutcomes) {
+      const { index, item } = outcome
+      if (!outcome.ok || !outcome.bytes) {
+        failedSummary.push({
+          index,
+          layerId: item.layerId ?? null,
+          prompt: item.prompt,
+          error: outcome.error ?? 'generation failed',
+          status: outcome.status ?? 0,
+        })
+        continue
+      }
+      const mimeType = outcome.mimeType || sniffImage(outcome.bytes) || 'image/png'
+      const dims = imageSize(outcome.bytes, mimeType) ?? { width: 1024, height: 1024 }
+      const fileId = `image:${randomUUID().slice(0, 8)}`
+      generatedFiles.push({
+        id: fileId,
+        mimeType,
+        dataURL: `data:${mimeType};base64,${outcome.bytes.toString('base64')}`,
+        created: Date.now(),
+      })
+      generatedSizes.push(dims)
+      const provenance = {
+        prompt: item.prompt,
+        backend: outcome.provider ?? backend.provider,
+        model: outcome.model ?? backend.model,
+        ...(item.layerId ? { layerId: item.layerId } : {}),
+        ...(item.role ? { role: item.role } : {}),
+        ...(typeof item.z === 'number' ? { z: item.z } : {}),
+        ...(sourceRef ? { sourceRef } : {}),
+        createdAt: new Date().toISOString(),
+      }
+      metadataList.push({ label: item.label ?? item.layerId, provenance })
+      placedSummary.push({
+        index,
+        fileId,
+        layerId: item.layerId ?? null,
+        width: dims.width,
+        height: dims.height,
+        backend: provenance.backend,
+        model: provenance.model,
+      })
+      exportedLayers.push({
+        layerId: item.layerId || `L${index + 1}`,
+        bytes: outcome.bytes,
+      })
+    }
+
+    if (placedSummary.length === 0) {
+      const firstErr = failedSummary[0]?.error ?? 'image generation failed'
+      return {
+        applied: false,
+        status: failedSummary[0]?.status || 502,
+        summary: `Image generation failed (${firstErr}). Canvas "${canvas}" was not changed.`,
+        placed: [],
+        failed: failedSummary,
+      }
+    }
+
+    // Optional handoff directory compatible with banana3-25d-parallax (layers/L1..LN.png + prompts.json).
+    let exportedDirPath = null
+    if (typeof args.exportDir === 'string' && args.exportDir.trim() !== '') {
+      const rawDir = args.exportDir.trim().replace(/\\/g, '/')
+      if (rawDir.split('/').includes('..')) {
+        throw new HttpError(400, 'exportDir may not climb out of the workspace')
+      }
+      const absExportDir = resolve(target.root, rawDir)
+      if (absExportDir !== target.root && !absExportDir.startsWith(target.root + sep)) {
+        throw new HttpError(400, 'exportDir leaves the workspace')
+      }
+      const layersDir = join(absExportDir, 'layers')
+      await mkdir(layersDir, { recursive: true })
+      for (const layer of exportedLayers) {
+        const safeId = String(layer.layerId).replace(/[^A-Za-z0-9._-]/g, '_')
+        await writeFile(join(layersDir, `${safeId}.png`), layer.bytes)
+      }
+      const promptsManifest = {
+        generatedAt: new Date().toISOString(),
+        backend: backend.provider,
+        model: backend.model,
+        layers: preparedItems.map((item, idx) => ({
+          id: item.layerId || `L${idx + 1}`,
+          name: item.label || item.layerId || `Layer ${idx + 1}`,
+          role: item.role ?? (idx === 0 ? 'background' : 'layer'),
+          z: typeof item.z === 'number' ? item.z : (preparedItems.length - idx),
+          transparent: item.transparent ?? (idx > 0),
+          prompt: item.prompt,
+        })),
+      }
+      await writeFile(join(absExportDir, 'prompts.json'), `${JSON.stringify(promptsManifest, null, 2)}\n`, 'utf8')
+      exportedDirPath = absExportDir
+    }
+
+    const doc = await readDocument(target.file)
+    const live = (doc.scene?.elements ?? []).filter(element => element?.isDeleted !== true)
+    const planned = planImagePlacements(live, generatedFiles, generatedSizes, metadataList, {
+      layout: placementLayout,
+      anchor: args.anchor,
+      targetId: args.targetId,
+      targetIds: args.targetIds,
+      x: args.x,
+      y: args.y,
+      height: args.height,
+      gap: args.gap,
+      columns: args.columns,
+      includeComposite: args.includeComposite,
+      compositeLabel: args.compositeLabel,
+    })
+
+    const dispatchOutcome = await dispatch(target, {
+      kind: 'images',
+      files: generatedFiles,
+      placements: planned.placements,
+      frames: planned.frames,
+      removeIds: planned.removeIds,
+    }, config.applyTimeoutMs, session)
+
+    const placedWithIds = placedSummary.map((item, idx) => ({
+      ...item,
+      elementId: planned.placements[idx + originalOffset]?.id ?? null,
+      frameId: planned.placements[idx + originalOffset]?.frameId ?? null,
+    }))
+
+    const desc = describeOutcome(dispatchOutcome, canvas, {
+      done: `Generated and placed ${placedSummary.length} image${placedSummary.length === 1 ? '' : 's'} on canvas "${canvas}" via ${backend.provider}/${backend.model}`
+        + (exportedDirPath ? ` (layers & prompts.json exported to ${args.exportDir})` : '')
+        + (failedSummary.length > 0 ? ` (${failedSummary.length} failed/skipped).` : '.'),
+      failed: 'The open Excalidraw panel refused the image placement',
+      queued: `Generated ${placedSummary.length} image(s) and queued placement for canvas "${canvas}".`,
+    })
+    return {
+      applied: desc.applied,
+      summary: desc.summary,
+      placed: placedWithIds,
+      failed: failedSummary,
+    }
+  }
+
+  const referenceItemShape = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      selection: { type: 'boolean', description: 'Use the live Canvas Selection Snapshot as reference.' },
+      elementId: { type: 'string', description: 'Existing Canvas image or shape element id.' },
+      path: { type: 'string', description: 'Workspace-relative or absolute image file path.' },
+      attachmentId: { type: 'string', description: 'DSH attachment id ("sha256:...").' },
+    },
+  }
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'excalidraw_generate_image',
+    description:
+      'Generate or edit raster images via the configured pluggable Image Backend (Gemini Nano Banana, '
+      + 'OpenAI-compatible / Phalanx gateway, or local CLI) and place them directly onto an Excalidraw Canvas '
+      + 'with Image Provenance in customData. Supports single text-to-image, reference-based editing '
+      + '(from active "selection", an existing Canvas elementId, a workspace file, or a DSH attachment), '
+      + 'and placement modes including row, grid, frames (Layer Frames + composite), stack, beside, replace, or explicit x/y.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Target Canvas name (created automatically if absent).' },
+      prompt: { type: 'string', description: 'Prompt for a single image generation or edit.' },
+      items: {
+        type: 'array',
+        description: 'Batch items (e.g. multiple illustrations or RGBA depth layers).',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            prompt: { type: 'string', required: true },
+            label: { type: 'string' },
+            layerId: { type: 'string' },
+            role: { type: 'string' },
+            z: { type: 'number' },
+            aspectRatio: { type: 'string' },
+            transparent: { type: 'boolean' },
+            size: { type: 'string' },
+            quality: { type: 'string' },
+          },
+        },
+      },
+      reference: {
+        oneOf: [
+          { type: 'string', description: '"selection" or a workspace image path.' },
+          referenceItemShape,
+          { type: 'array', items: referenceItemShape },
+        ],
+        description: 'Optional reference image(s) for editing: "selection", { elementId }, { path }, { attachmentId }, or an array.',
+      },
+      profile: { type: 'string', description: 'Optional named Image Backend profile override.' },
+      aspectRatio: { type: 'string', description: 'Aspect ratio such as "1:1", "16:9", "9:16", "4:3", "3:4".' },
+      transparent: { type: 'boolean', description: 'Request a native RGBA transparent background.' },
+      size: { type: 'string', description: 'Optional explicit pixel dimensions (e.g. "1024x1024").' },
+      quality: { type: 'string', description: 'Optional provider quality tier.' },
+      placement: { type: 'string', enum: ['row', 'grid', 'frames', 'stack'], description: 'Placement layout on Canvas (default "row").' },
+      anchor: { type: 'string', enum: ['below', 'right', 'origin', 'beside', 'replace'], description: 'Anchor relative to existing content or targetId.' },
+      targetId: { type: 'string', description: 'Existing element id for anchor "beside" or "replace".' },
+      targetIds: { type: 'array', items: { type: 'string' }, description: 'Multiple element ids whose combined bounding box anchors "beside" or "replace".' },
+      x: { type: 'number', description: 'Optional explicit x coordinate.' },
+      y: { type: 'number', description: 'Optional explicit y coordinate.' },
+      height: { type: 'number', description: 'Shared display height in scene units.' },
+      gap: { type: 'number', description: 'Gap between images or Layer Frames.' },
+      columns: { type: 'integer', description: 'Columns for grid placement.' },
+      includeOriginal: { type: 'boolean', description: 'For placement="frames" with a reference image: include an "Original" Layer Frame on the left (excluded from Composite).' },
+      includeComposite: { type: 'boolean', description: 'Include a rightmost stacked composite Layer Frame for placement="frames" (default true).' },
+      compositeLabel: { type: 'string', description: 'Title for the composite Layer Frame.' },
+      concurrency: { type: 'integer', description: 'Max simultaneous requests per chunk (1..6, default 3).' },
+      exportDir: { type: 'string', description: 'Optional workspace-relative directory to also write layers/<layerId>.png and prompts.json (compatible with banana3-25d-parallax).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          applied: { type: 'boolean', required: true },
+          summary: { type: 'string', required: true },
+          placed: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                index: { type: 'integer', required: true },
+                fileId: { type: 'string', required: true },
+                elementId: { type: 'string' },
+                frameId: { type: 'string' },
+                layerId: { type: 'string' },
+                width: { type: 'integer', required: true },
+                height: { type: 'integer', required: true },
+                backend: { type: 'string', required: true },
+                model: { type: 'string', required: true },
+              },
+            },
+          },
+          failed: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                index: { type: 'integer', required: true },
+                layerId: { type: 'string' },
+                prompt: { type: 'string', required: true },
+                error: { type: 'string', required: true },
+                status: { type: 'integer', required: true },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: value.summary }],
+    },
+    async execute(args, exec) {
+      const res = await runGenerateOntoCanvas(args, exec?.agent?.session?.id)
+      return {
+        applied: res.applied,
+        summary: res.summary,
+        placed: (res.placed ?? []).map(p => ({
+          index: p.index,
+          fileId: p.fileId,
+          ...(p.elementId ? { elementId: p.elementId } : {}),
+          ...(p.frameId ? { frameId: p.frameId } : {}),
+          ...(p.layerId ? { layerId: p.layerId } : {}),
+          width: p.width,
+          height: p.height,
+          backend: p.backend,
+          model: p.model,
+        })),
+        failed: (res.failed ?? []).map(f => ({
+          index: f.index,
+          ...(f.layerId ? { layerId: f.layerId } : {}),
+          prompt: f.prompt,
+          error: f.error,
+          status: f.status ?? 0,
+        })),
+      }
+    },
+  })), 'dsh-excalidraw-canvas: generate image tool')
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'excalidraw_export',

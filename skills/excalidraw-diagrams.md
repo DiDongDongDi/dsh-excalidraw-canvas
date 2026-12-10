@@ -351,3 +351,22 @@ discipline, the render-and-fix loop — is adapted from the community skill
 re-expressed for this canvas and its `excalidraw_*` tools, which lay out and
 render the scene instead of hand-writing JSON. That repository ships no license,
 so nothing of its wording is copied here; the ideas are credited, not lifted.
+
+
+## External Image Generation, Selection Snapshots & Layer Frames
+
+Use the pluggable **Image Backend** tools whenever the user wants raster illustrations, sketch-to-image redraws, or multi-layer RGBA decomposition on a Canvas:
+
+1. **Inspect what the user drew or circled first (`excalidraw_view_selection`)**:
+   - Call `excalidraw_view_selection` to capture a fresh **Selection Snapshot** (PNG image block + element & Image Provenance digest). When the panel is closed, pass explicit `elementIds` or `frameId` to render via headless Chrome.
+2. **Generate or redraw directly onto the Canvas (`excalidraw_generate_image`)**:
+   - Text-to-image: pass `prompt`, `aspectRatio`, optional `transparent: true`, and `placement` (`row`, `grid`, `frames`, `stack`) / `anchor` (`below`, `right`, `beside`, `replace`).
+   - Sketch / image redraw: pass `reference: "selection"`, `{ elementId }`, `{ path }`, or `{ attachmentId }`.
+   - Every placed image automatically records **Image Provenance** in `customData.dshImage`.
+3. **Soft-bridging when no direct Image Backend is configured**:
+   - If `excalidraw_generate_image` reports no configured Image Backend, check whether another image tool or MCP server is available in your DSH toolset; call it to produce the image, then place its file path or `attachmentId` onto the Canvas with `excalidraw_add_images` (which supports `frames`, `stack`, `beside`, `replace`, and `provenance`).
+4. **Multi-layer RGBA depth decomposition (`placement: "frames"`)**:
+   - Inspect the source image first and dynamically choose **3 to 6 physical depth planes** (never hardcode 5): `L1` is an opaque inpainted background plate; `L2..LN` are native 4-channel RGBA transparent PNGs ordered far-to-near.
+   - **Never ask for green screen (`#00FF00`) or solid-color fallback**: request strictly a 100% true transparent alpha PNG with exact pixel-locked alignment (no crop, zoom, pan, or shift).
+   - Call `excalidraw_generate_image` with `items`, `placement: "frames"`, `includeOriginal: true`, `includeComposite: true`, and optional `exportDir` (writes `layers/L1..LN.png` + `prompts.json` compatible with `banana3-25d-parallax`).
+   - Concurrency is capped at **3** by default and **fails fast on HTTP 429/503**: never retry in a blind loop—preserve the partial Layer Frames that already landed and resume only the reported failed/skipped layers.

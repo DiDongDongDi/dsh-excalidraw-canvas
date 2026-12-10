@@ -168,3 +168,31 @@ export function ThemeAutoIcon(props) {
     h('path', { key: 'half', d: 'M8 2.8a5.2 5.2 0 0 1 0 10.4z', fill: 'currentColor', stroke: 'none' }),
   ])
 }
+
+/** Four-point sparkle glyph for AI image generation & redraw. */
+export function SparklesIcon(props) {
+  return frame(props, [
+    h('path', { key: 'main', d: 'M8 2.2l1.3 3.9 3.9 1.3-3.9 1.3L8 12.6l-1.3-3.9-3.9-1.3 3.9-1.3z' }),
+    h('path', { key: 'dot', d: 'M12.8 2.6v2M11.8 3.6h2' }),
+  ])
+}
+
+/** Stacked planes glyph for multi-layer RGBA decomposition. */
+export function LayersIcon(props) {
+  return frame(props, [
+    h('path', { key: 'top', d: 'M8 2.8L2.5 5.8 8 8.8l5.5-3z' }),
+    h('path', { key: 'mid', d: 'M2.5 8.4L8 11.4l5.5-3' }),
+    h('path', { key: 'bot', d: 'M2.5 11L8 14l5.5-3' }),
+  ])
+}
+
+/** Gear glyph for Image Backend settings. */
+export function GearIcon(props) {
+  return frame(props, [
+    h('circle', { key: 'core', cx: 8, cy: 8, r: 2.3 }),
+    h('path', {
+      key: 'teeth',
+      d: 'M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1',
+    }),
+  ])
+}

@@ -28,9 +28,11 @@ import {
   PlusIcon,
   ReloadIcon,
   SendIcon,
+  SparklesIcon,
   SunIcon,
   ThemeAutoIcon,
 } from './icons.jsx'
+import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 
 /**
  * Take the canvas element fullscreen, or leave it.
@@ -747,6 +749,8 @@ function renderPanel(props) {
   const [failure, setFailure] = useState(null)
   /** Which picture button has its format menu open: `save`, `download` or null. */
   const [formatMenu, setFormatMenu] = useState(null)
+  const [aiPopover, setAiPopover] = useState(null) // null | { mode: 'single' | 'layers', referenceElementId?: string | null }
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
   const inventorySignatureRef = useRef('')
   const [conflict, setConflict] = useState(null)
   const [creating, setCreating] = useState(false)
@@ -1346,6 +1350,74 @@ function renderPanel(props) {
     }
   }, [flash, t])
 
+  /** Redraw the active selection via Host `/api/generate` and place beside or replacing it. */
+  const redrawSelection = useCallback(async (promptText, anchorMode, selectedIds) => {
+    const api = apiRef.current
+    const currentTarget = latestRef.current.target
+    if (api === null || currentTarget === null) return false
+    try {
+      const blob = await renderSelection(api, 2)
+      const dataBase64 = await base64Of(blob)
+      const ids = Array.isArray(selectedIds) ? selectedIds.filter(Boolean) : []
+      const primaryId = ids.length === 1 ? ids[0] : undefined
+      const res = await canvasApi.generateImage({
+        ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
+        session: sessionRef.current,
+        prompt: promptText,
+        reference: { dataBase64, mimeType: 'image/png', sourceRef: primaryId ? `element:${primaryId}` : 'selection' },
+        anchor: ids.length > 0 ? anchorMode : 'below',
+        ...(ids.length === 1 ? { targetId: ids[0] } : {}),
+        ...(ids.length > 1 ? { targetIds: ids } : {}),
+      })
+      if (res.applied) {
+        flash(res.summary || t('ai.done'))
+        return true
+      }
+      setFailure(res.summary || res.error || t('error.ops'))
+      return false
+    } catch (error) {
+      setFailure(error.payload?.summary || error.message)
+      return false
+    }
+  }, [flash, t])
+
+  /** Delegate single-image layer decomposition to the conversation agent for dynamic depth analysis. */
+  const splitSelectedLayers = useCallback(async (imageElementId) => {
+    const api = apiRef.current
+    const currentTarget = latestRef.current.target
+    if (api === null || currentTarget === null) return
+    const label = targetLabel(currentTarget) || 'canvas'
+    const brief = t('ai.splitBrief')
+      .replaceAll('{canvas}', label)
+      .replaceAll('{elementId}', imageElementId)
+    try {
+      const originals = await originalFilesOf(api)
+      const files = originals ?? [
+        new File([await renderSelection(api, 2)], `excalidraw-split-${Date.now()}.png`, { type: 'image/png' }),
+      ]
+      const watched = composerChanged(900)
+      const dropped = dropIntoComposer(files)
+      const landed = dropped && await watched
+      // Pre-fill the composer textarea if reachable, or put the brief on the clipboard.
+      const input = document.querySelector('[data-composer-card] textarea, [data-composer-seat] textarea')
+      if (input instanceof HTMLTextAreaElement) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        const nextVal = input.value ? `${input.value}\n${brief}` : brief
+        if (setter) setter.call(input, nextVal)
+        else input.value = nextVal
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      try {
+        await navigator.clipboard?.writeText?.(brief)
+      } catch {
+        // Clipboard is best effort.
+      }
+      flash(landed ? t('ai.splitSent') : t('ai.splitCopied'), 'info')
+    } catch (error) {
+      setFailure(`${t('send.failed')}: ${error.message}`)
+    }
+  }, [flash, t])
+
   /**
    * Apply the agent operations queued for this canvas.
    *
@@ -1392,11 +1464,18 @@ function renderPanel(props) {
         } else if (op.kind === 'images') {
           const files = Array.isArray(op.files) ? op.files : []
           const placements = Array.isArray(op.placements) ? op.placements : []
+          const frames = Array.isArray(op.frames) ? op.frames : []
+          const removeIds = new Set(Array.isArray(op.removeIds) ? op.removeIds : [])
           // The bytes have to be in the editor before the element that points at
           // them, or the image renders as a placeholder until the next reload.
           if (files.length > 0) api.addFiles(files)
-          if (placements.length > 0) {
-            const added = imageElements(placements)
+          if (removeIds.size > 0) {
+            elements = elements.filter(element => !removeIds.has(element.id) && !removeIds.has(element.containerId))
+            detail.removed += removeIds.size
+            changed = true
+          }
+          if (placements.length > 0 || frames.length > 0) {
+            const added = imageElements(placements, frames)
             elements = [...elements, ...added]
             detail.added += added.length
             changed = true
@@ -1410,6 +1489,76 @@ function renderPanel(props) {
             ? op.format
             : (op.embedScene === true ? `excalidraw.${op.format === 'svg' ? 'svg' : 'png'}` : (op.format === 'svg' ? 'svg' : 'png'))
           await exportCanvas(wanted, op.scale, false)
+        } else if (op.kind === 'snapshot') {
+          const all = api.getSceneElements()
+          const requestedIds = new Set()
+          if (Array.isArray(op.elementIds) && op.elementIds.length > 0) {
+            for (const id of op.elementIds) requestedIds.add(String(id))
+          } else if (typeof op.frameId === 'string' && op.frameId !== '') {
+            for (const el of all) {
+              if (!el.isDeleted && (el.id === op.frameId || el.frameId === op.frameId)) requestedIds.add(el.id)
+            }
+          } else {
+            const selectedMap = api.getAppState()?.selectedElementIds ?? {}
+            for (const id of Object.keys(selectedMap)) {
+              if (selectedMap[id] === true) requestedIds.add(id)
+            }
+          }
+          const picked = requestedIds.size > 0 ? selectionElements(all, requestedIds) : []
+          if (picked.length === 0) {
+            detail.empty = true
+            detail.elements = []
+          } else {
+            const multiplier = Math.min(4, Math.max(1, Math.round(op.scale ?? 2)))
+            const known = api.getFiles?.() ?? {}
+            const scopedFiles = {}
+            for (const el of picked) {
+              if (el.type === 'image' && typeof el.fileId === 'string' && known[el.fileId] !== undefined) {
+                scopedFiles[el.fileId] = known[el.fileId]
+              }
+            }
+            const blob = await exportToBlob({
+              elements: picked,
+              appState: {
+                ...api.getAppState(),
+                exportBackground: true,
+                exportWithDarkMode: false,
+                exportScale: multiplier,
+              },
+              files: scopedFiles,
+              exportPadding: 16,
+              getDimensions: (width, height) => ({
+                width: Math.round(width * multiplier),
+                height: Math.round(height * multiplier),
+                scale: multiplier,
+              }),
+            })
+            const labelsByContainer = new Map()
+            for (const el of picked) {
+              if (el.type === 'text' && el.containerId) {
+                labelsByContainer.set(el.containerId, el.originalText ?? el.text ?? '')
+              }
+            }
+            const bounds = picked.reduce((box, el) => ({
+              minX: Math.min(box.minX, el.x ?? 0),
+              minY: Math.min(box.minY, el.y ?? 0),
+              maxX: Math.max(box.maxX, (el.x ?? 0) + (el.width ?? 0)),
+              maxY: Math.max(box.maxY, (el.y ?? 0) + (el.height ?? 0)),
+            }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+            detail.empty = false
+            detail.pngBase64 = await base64Of(blob)
+            detail.bounds = Number.isFinite(bounds.minX) ? bounds : null
+            detail.elements = picked
+              .filter(el => !(el.type === 'text' && el.containerId))
+              .map(el => ({
+                id: el.id,
+                type: el.type,
+                label: el.type === 'frame'
+                  ? (el.name ?? '')
+                  : (el.type === 'text' ? (el.originalText ?? el.text ?? '') : (labelsByContainer.get(el.id) ?? '')),
+                ...(el.customData?.dshImage ? { provenance: el.customData.dshImage } : {}),
+              }))
+          }
         }
       } catch (error) {
         detail.error = String(error?.message ?? error)
@@ -1905,6 +2054,31 @@ function renderPanel(props) {
         >
           <SendIcon size={15} />
         </button>
+        <span className="dxc-ai-anchor">
+          <button
+            type="button"
+            className="dxc-icon-button"
+            title={t('toolbar.ai')}
+            aria-label={t('toolbar.ai')}
+            onClick={() => setAiPopover(current => current === null ? { mode: 'single', referenceElementId: null } : null)}
+            disabled={!showCanvas}
+          >
+            <SparklesIcon size={15} />
+          </button>
+          {aiPopover !== null && (
+            <AiGeneratePopover
+              t={t}
+              target={target}
+              sessionId={sessionId}
+              initialMode={aiPopover.mode}
+              referenceElementId={aiPopover.referenceElementId ?? null}
+              onClose={() => setAiPopover(null)}
+              onOpenSettings={() => { setAiPopover(null); setAiSettingsOpen(true) }}
+              onGenerated={msg => flash(msg)}
+              onError={msg => setFailure(msg)}
+            />
+          )}
+        </span>
         <span className={`dxc-status dxc-status-${status}`} role="status" aria-live="polite">
           {hint?.text ?? failure ?? t(`status.${status}`)}
         </span>
@@ -1950,8 +2124,24 @@ function renderPanel(props) {
             onChange={onChange}
             UIOptions={UI_OPTIONS}
           />
+          <SelectionFloatingBar
+            apiRef={apiRef}
+            t={t}
+            onRedrawSelection={redrawSelection}
+            onSplitLayers={splitSelectedLayers}
+            onOpenCustomLayers={id => setAiPopover({ mode: 'layers', referenceElementId: id })}
+            onSendSelection={() => void sendSelection(3)}
+          />
           <CanvasMinimap apiRef={apiRef} />
         </div>
+      )}
+
+      {aiSettingsOpen && (
+        <ImageSettingsModal
+          t={t}
+          onClose={() => setAiSettingsOpen(false)}
+          onSaved={msg => flash(msg)}
+        />
       )}
 
       {phase === 'empty' && (

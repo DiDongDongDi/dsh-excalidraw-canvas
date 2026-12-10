@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { computeSelectionToolbarState } from '../src/client/selection-toolbar.js'
+
+const baseAppState = (overrides = {}) => ({
+  scrollX: 0,
+  scrollY: 0,
+  zoom: { value: 1 },
+  width: 800,
+  height: 600,
+  selectedElementIds: {},
+  viewModeEnabled: false,
+  draggingElement: null,
+  resizingElement: null,
+  selectionElement: null,
+  editingElement: null,
+  ...overrides,
+})
+
+test('positions floating selection toolbar at top-center across scroll and zoom', () => {
+  const elements = [
+    { id: 'img-1', type: 'image', x: 100, y: 200, width: 200, height: 150, isDeleted: false },
+  ]
+  const state = computeSelectionToolbarState(
+    elements,
+    baseAppState({ scrollX: 50, scrollY: -40, zoom: { value: 1.5 }, selectedElementIds: { 'img-1': true } }),
+  )
+  assert.equal(state.visible, true)
+  // Top-center in scene = (200, 200). With scroll (50, -40) and zoom 1.5:
+  // x = (200 + 50) * 1.5 = 375; top edge y = (200 - 40) * 1.5 = 240, offset above by bar gap (12) -> 228.
+  assert.equal(state.x, 375)
+  assert.ok(state.y < 240 && state.y > 180)
+  assert.equal(state.placement, 'above')
+  assert.equal(state.singleImageId, 'img-1')
+  assert.deepEqual(state.selectedIds, ['img-1'])
+})
+
+test('clamps horizontally inside viewport and flips below selection when top edge is too close to top', () => {
+  const elements = [
+    { id: 'box-1', type: 'rectangle', x: 10, y: 10, width: 80, height: 60, isDeleted: false },
+  ]
+  const state = computeSelectionToolbarState(
+    elements,
+    baseAppState({ width: 500, height: 400, selectedElementIds: { 'box-1': true } }),
+  )
+  assert.equal(state.visible, true)
+  assert.equal(state.placement, 'below')
+  assert.ok(state.x >= 96, `expected clamped x >= 96, got ${state.x}`)
+  assert.ok(state.y >= 70, `expected flipped below y >= 70, got ${state.y}`)
+  assert.equal(state.singleImageId, null)
+})
+
+test('hides toolbar when empty, in viewMode, or during drag/resize/marquee/text-editing gestures', () => {
+  const elements = [
+    { id: 'a', type: 'image', x: 100, y: 200, width: 100, height: 100, isDeleted: false },
+    { id: 'b', type: 'rectangle', x: 250, y: 200, width: 100, height: 100, isDeleted: false },
+  ]
+
+  assert.equal(computeSelectionToolbarState(elements, baseAppState()).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, viewModeEnabled: true })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, draggingElement: elements[0] })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, resizingElement: elements[0] })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, selectionElement: {} })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, editingElement: elements[1] })).visible, false)
+
+  // Multi-selection disables singleImageId so "Split Layers" only shows for a single image.
+  const multi = computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true, b: true } }))
+  assert.equal(multi.visible, true)
+  assert.equal(multi.singleImageId, null)
+  assert.equal(multi.selectedIds.length, 2)
+})

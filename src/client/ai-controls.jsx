@@ -1,0 +1,630 @@
+/**
+ * Browser UI controls for pluggable Image Backends:
+ * - Top-toolbar AI Generate popover (single image + custom multi-layer batch)
+ * - Image Backend settings modal (provider / baseUrl / model / masked apiKey / command / profiles / probe)
+ * - Floating Selection Capsule Toolbar above active Excalidraw selections
+ *
+ * @module dsh-excalidraw-canvas/client/ai-controls
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { canvasApi } from './api.js'
+import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
+import { computeSelectionToolbarState } from './selection-toolbar.js'
+
+const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4']
+const DEFAULT_URLS = {
+  openai: 'https://api.openai.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta',
+}
+const DEFAULT_MODELS = {
+  openai: 'gpt-image-1',
+  gemini: 'gemini-2.5-flash-image',
+}
+
+/** Parse one-per-line custom layer prompts into structured `items`. */
+function parseLayerLines(text, aspectRatio) {
+  const lines = String(text ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  return lines.map((line, index) => {
+    const match = /^([A-Za-z0-9_-]{1,16})\s*[:：]\s*(.+)$/.exec(line)
+    const layerId = match ? match[1] : `L${index + 1}`
+    const prompt = match ? match[2].trim() : line
+    return {
+      layerId,
+      label: layerId,
+      role: index === 0 ? 'background' : 'layer',
+      z: lines.length - index,
+      transparent: index > 0,
+      aspectRatio,
+      prompt,
+    }
+  })
+}
+
+/** Top-toolbar AI Generate popover (single image + custom multi-layer mode). */
+export function AiGeneratePopover(props) {
+  const { t, target, sessionId, initialMode = 'single', referenceElementId = null, onClose, onOpenSettings, onGenerated, onError } = props
+  const [config, setConfig] = useState(null)
+  const [mode, setMode] = useState(initialMode)
+  const [prompt, setPrompt] = useState('')
+  const [ratio, setRatio] = useState('1:1')
+  const [transparent, setTransparent] = useState(false)
+  const [profile, setProfile] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setMode(initialMode)
+  }, [initialMode])
+
+  useEffect(() => {
+    let cancelled = false
+    void canvasApi.imageConfig().then(data => {
+      if (cancelled) return
+      setConfig(data)
+      setProfile(data.activeProfile ?? '')
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
+
+  const submit = useCallback(async () => {
+    if (busy || !target) return
+    const trimmed = prompt.trim()
+    if (trimmed === '') return
+    setBusy(true)
+    try {
+      const payload = {
+        ...(target.path ? { path: target.path } : { name: target.name }),
+        session: sessionId,
+        ...(profile !== '' ? { profile } : {}),
+        aspectRatio: ratio,
+        ...(referenceElementId ? { reference: { elementId: referenceElementId } } : {}),
+      }
+      if (mode === 'layers') {
+        payload.items = parseLayerLines(trimmed, ratio)
+        payload.placement = 'frames'
+        payload.includeOriginal = Boolean(referenceElementId)
+        payload.includeComposite = true
+      } else {
+        payload.prompt = trimmed
+        payload.transparent = transparent
+        payload.placement = 'row'
+      }
+      const res = await canvasApi.generateImage(payload)
+      if (res.applied) {
+        onGenerated(res.summary || t('ai.done'))
+        onClose()
+      } else {
+        onError(res.summary || res.error || t('error.ops'))
+      }
+    } catch (error) {
+      onError(error.payload?.summary || error.message)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, mode, onClose, onError, onGenerated, profile, prompt, ratio, referenceElementId, sessionId, t, target, transparent])
+
+  return (
+    <div className="dxc-ai-popover" role="dialog" aria-label={t('ai.title')}>
+      <div className="dxc-ai-header">
+        <strong>{t('ai.title')}</strong>
+        <button
+          type="button"
+          className="dxc-icon-button"
+          title={t('ai.settings')}
+          aria-label={t('ai.settings')}
+          onClick={onOpenSettings}
+        >
+          <GearIcon size={14} />
+        </button>
+      </div>
+
+      <div className="dxc-ai-tabs">
+        <button
+          type="button"
+          className={`dxc-ai-tab ${mode === 'single' ? 'dxc-ai-tab--active' : ''}`}
+          onClick={() => setMode('single')}
+        >
+          {t('ai.modeSingle')}
+        </button>
+        <button
+          type="button"
+          className={`dxc-ai-tab ${mode === 'layers' ? 'dxc-ai-tab--active' : ''}`}
+          onClick={() => setMode('layers')}
+        >
+          {t('ai.modeLayers')}
+        </button>
+      </div>
+
+      {config !== null && config.configured !== true && (
+        <div className="dxc-ai-note">{t('ai.unconfigured')}</div>
+      )}
+
+      <textarea
+        className="dxc-ai-textarea"
+        value={prompt}
+        onChange={e => setPrompt(e.target.value)}
+        placeholder={mode === 'layers' ? t('ai.layersPlaceholder') : t('ai.promptPlaceholder')}
+        onKeyDown={e => {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            e.preventDefault()
+            void submit()
+          } else if (e.key === 'Escape') {
+            onClose()
+          }
+        }}
+      />
+
+      <div className="dxc-ai-row">
+        <select className="dxc-select" aria-label={t('ai.ratio')} value={ratio} onChange={e => setRatio(e.target.value)}>
+          {RATIOS.map(r => <option key={r} value={r}>{r}</option>)}
+        </select>
+        {mode === 'single' && (
+          <label className="dxc-ai-check">
+            <input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} />
+            <span>{t('ai.transparent')}</span>
+          </label>
+        )}
+        {config && (config.profiles?.length ?? 0) > 0 && (
+          <select className="dxc-select" aria-label={t('ai.profile')} value={profile} onChange={e => setProfile(e.target.value)}>
+            <option value="">{t('ai.profileDefault')}</option>
+            {config.profiles.map(p => (
+              <option key={p.name} value={p.name}>{p.name} ({p.provider})</option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="dxc-button dxc-quiet" onClick={onClose}>{t('prompt.cancel')}</button>
+        <button
+          type="button"
+          className="dxc-button dxc-primary"
+          disabled={busy || prompt.trim() === ''}
+          onClick={() => void submit()}
+        >
+          {busy ? t('ai.generating') : t('ai.generate')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Modal for editing Image Backend settings (`openai`, `gemini`, `command`) & testing connectivity. */
+export function ImageSettingsModal(props) {
+  const { t, onClose, onSaved } = props
+  const [provider, setProvider] = useState('openai')
+  const [baseUrl, setBaseUrl] = useState(DEFAULT_URLS.openai)
+  const [model, setModel] = useState(DEFAULT_MODELS.openai)
+  const [apiKey, setApiKey] = useState('')
+  const [keyPreview, setKeyPreview] = useState('')
+  const [executable, setExecutable] = useState('')
+  const [argsText, setArgsText] = useState('')
+  const [concurrency, setConcurrency] = useState(3)
+  const [profileName, setProfileName] = useState('')
+  const [profiles, setProfiles] = useState([])
+  const [activeProfile, setActiveProfile] = useState('')
+  const [probe, setProbe] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const baselineRef = useRef(null)
+
+  const hydrateFromConfig = useCallback((data) => {
+    const nextProvider = data.active?.provider || 'openai'
+    const nextBaseUrl = data.active?.baseUrl || DEFAULT_URLS[nextProvider] || ''
+    const nextModel = data.active?.model || DEFAULT_MODELS[nextProvider] || ''
+    const nextExecutable = data.active?.command?.executable || ''
+    const nextArgsText = (data.active?.command?.args ?? []).join(' ')
+    const nextConcurrency = data.concurrency ?? 3
+    setProvider(nextProvider)
+    setBaseUrl(nextBaseUrl)
+    setModel(nextModel)
+    setApiKey('')
+    setKeyPreview(data.apiKeyPreview || '')
+    setExecutable(nextExecutable)
+    setArgsText(nextArgsText)
+    setConcurrency(nextConcurrency)
+    setProfiles(data.profiles ?? [])
+    setActiveProfile(data.activeProfile ?? '')
+    baselineRef.current = {
+      provider: nextProvider,
+      baseUrl: nextBaseUrl,
+      model: nextModel,
+      executable: nextExecutable,
+      argsText: nextArgsText,
+      concurrency: nextConcurrency,
+      activeProfile: data.activeProfile ?? '',
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void canvasApi.imageConfig().then(data => {
+      if (!cancelled) hydrateFromConfig(data)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [hydrateFromConfig])
+
+  const onProviderChange = useCallback((next) => {
+    setProvider(next)
+    if (next === 'openai' || next === 'gemini') {
+      if (baseUrl === '' || baseUrl === DEFAULT_URLS.openai || baseUrl === DEFAULT_URLS.gemini) {
+        setBaseUrl(DEFAULT_URLS[next])
+      }
+      if (model === '' || model === DEFAULT_MODELS.openai || model === DEFAULT_MODELS.gemini) {
+        setModel(DEFAULT_MODELS[next])
+      }
+    }
+  }, [baseUrl, model])
+
+  /** Build a minimal partial patch containing ONLY fields modified by the user. */
+  const buildPatch = useCallback((full = false) => {
+    const base = baselineRef.current
+    const targetProfile = profileName.trim() !== '' ? profileName.trim() : activeProfile
+    const creatingNew = profileName.trim() !== '' && profileName.trim() !== activeProfile
+    const sendAll = full || creatingNew || base === null
+
+    const patch = {}
+    if (targetProfile !== '') {
+      patch.profileName = targetProfile
+      if (creatingNew) patch.activate = true
+    }
+    if (sendAll || provider !== base.provider) patch.provider = provider
+    const nextConc = Number(concurrency) || 3
+    if (sendAll || nextConc !== base.concurrency) patch.concurrency = nextConc
+
+    if (provider === 'command') {
+      if (sendAll || executable.trim() !== base.executable || argsText.trim() !== base.argsText) {
+        patch.command = {
+          executable: executable.trim(),
+          args: argsText.trim() === '' ? [] : argsText.trim().split(/\s+/),
+        }
+      }
+      if (model.trim() !== '' && (sendAll || model.trim() !== base.model)) patch.model = model.trim()
+    } else {
+      if (sendAll || baseUrl.trim() !== base.baseUrl) patch.baseUrl = baseUrl.trim()
+      if (sendAll || model.trim() !== base.model) patch.model = model.trim()
+      // Only send apiKey if the user typed a new value; blank preserves existing/rotated token on disk.
+      if (apiKey.trim() !== '') patch.apiKey = apiKey.trim()
+    }
+    return patch
+  }, [activeProfile, apiKey, argsText, baseUrl, concurrency, executable, model, profileName, provider])
+
+  const handleSave = useCallback(async () => {
+    setBusy(true)
+    setProbe(null)
+    try {
+      const updated = await canvasApi.saveImageConfig(buildPatch(false))
+      hydrateFromConfig(updated)
+      setProfileName('')
+      onSaved(t('ai.cfgSaved'))
+      onClose()
+    } catch (error) {
+      setProbe({ ok: false, message: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [buildPatch, hydrateFromConfig, onClose, onSaved, t])
+
+  const handleTest = useCallback(async () => {
+    setBusy(true)
+    setProbe({ ok: null, message: t('ai.cfgTesting') })
+    try {
+      const res = await canvasApi.testImageConfig({
+        ...buildPatch(true),
+        ...(activeProfile !== '' ? { profile: activeProfile } : {}),
+      })
+      setProbe(res)
+    } catch (error) {
+      setProbe({ ok: false, message: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [activeProfile, buildPatch, t])
+
+  const handleSwitchProfile = useCallback(async (nextName) => {
+    setBusy(true)
+    setProbe(null)
+    try {
+      const updated = await canvasApi.saveImageConfig({ activeProfile: nextName === '' ? null : nextName })
+      hydrateFromConfig(updated)
+    } catch (error) {
+      setProbe({ ok: false, message: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [hydrateFromConfig])
+
+  const handleDeleteProfile = useCallback(async () => {
+    if (activeProfile === '') return
+    setBusy(true)
+    setProbe(null)
+    try {
+      const updated = await canvasApi.saveImageConfig({ deleteProfile: activeProfile })
+      hydrateFromConfig(updated)
+      onSaved(t('ai.cfgProfileDeleted'))
+    } catch (error) {
+      setProbe({ ok: false, message: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [activeProfile, hydrateFromConfig, onSaved, t])
+
+  return (
+    <div className="dxc-ai-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="dxc-ai-modal" role="dialog" aria-label={t('ai.cfgTitle')}>
+        <div className="dxc-ai-header">
+          <strong>{t('ai.cfgTitle')}</strong>
+          <button type="button" className="dxc-button dxc-quiet" onClick={onClose}>{t('ai.cfgClose')}</button>
+        </div>
+
+        {profiles.length > 0 && (
+          <div className="dxc-ai-field">
+            <label>{t('ai.profile')}</label>
+            <div className="dxc-ai-row">
+              <select
+                className="dxc-select"
+                style={{ flex: '1 1 auto' }}
+                value={activeProfile}
+                onChange={e => void handleSwitchProfile(e.target.value)}
+              >
+                <option value="">{t('ai.profileDefault')}</option>
+                {profiles.map(p => <option key={p.name} value={p.name}>{p.name} ({p.provider})</option>)}
+              </select>
+              {activeProfile !== '' && (
+                <button
+                  type="button"
+                  className="dxc-button dxc-quiet"
+                  disabled={busy}
+                  onClick={() => void handleDeleteProfile()}
+                >
+                  {t('ai.cfgDeleteProfile')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="dxc-ai-field">
+          <label>{t('ai.cfgProvider')}</label>
+          <select className="dxc-select" value={provider} onChange={e => onProviderChange(e.target.value)}>
+            <option value="openai">{t('ai.providerOpenAi')}</option>
+            <option value="gemini">{t('ai.providerGemini')}</option>
+            <option value="command">{t('ai.providerCommand')}</option>
+          </select>
+        </div>
+
+        {provider === 'command' ? (
+          <>
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgExecutable')}</label>
+              <input className="dxc-input" value={executable} onChange={e => setExecutable(e.target.value)} placeholder="/usr/bin/python3" />
+            </div>
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgArgs')}</label>
+              <input className="dxc-input" value={argsText} onChange={e => setArgsText(e.target.value)} placeholder="/path/to/generate.py" />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgBaseUrl')}</label>
+              <input className="dxc-input" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} />
+            </div>
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgModel')}</label>
+              <input className="dxc-input" value={model} onChange={e => setModel(e.target.value)} />
+            </div>
+            <div className="dxc-ai-field">
+              <label>
+                {t('ai.cfgApiKey')}
+                {keyPreview ? ` (${t('ai.cfgKeySaved')}: ${keyPreview})` : ''}
+              </label>
+              <input
+                className="dxc-input"
+                type="password"
+                value={apiKey}
+                onChange={e => setApiKey(e.target.value)}
+                placeholder={keyPreview ? keyPreview : 'sk-... / AIza...'}
+              />
+            </div>
+          </>
+        )}
+
+        <div className="dxc-ai-row">
+          <div className="dxc-ai-field" style={{ flex: '0 0 120px' }}>
+            <label>{t('ai.cfgConcurrency')}</label>
+            <input
+              className="dxc-input"
+              type="number"
+              min={1}
+              max={6}
+              value={concurrency}
+              onChange={e => setConcurrency(e.target.value)}
+            />
+          </div>
+          <div className="dxc-ai-field" style={{ flex: '1 1 auto' }}>
+            <label>{t('ai.cfgProfileName')}</label>
+            <input className="dxc-input" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="nano-banana" />
+          </div>
+        </div>
+
+        {probe !== null && (
+          <div className={`dxc-status ${probe.ok === true ? 'dxc-status-saved' : probe.ok === false ? 'dxc-status-error' : ''}`}>
+            {probe.message}
+          </div>
+        )}
+
+        <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="dxc-button" disabled={busy} onClick={() => void handleTest()}>
+            {t('ai.cfgTest')}
+          </button>
+          <button type="button" className="dxc-button dxc-primary" disabled={busy} onClick={() => void handleSave()}>
+            {t('ai.cfgSave')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Floating capsule toolbar rendered above active Excalidraw selections. */
+export function SelectionFloatingBar(props) {
+  const { apiRef, t, onRedrawSelection, onSplitLayers, onOpenCustomLayers, onSendSelection } = props
+  const [bar, setBar] = useState({ visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null })
+  const [activeDrawer, setActiveDrawer] = useState(null) // null | 'redraw' | 'split'
+  const [redrawPrompt, setRedrawPrompt] = useState('')
+  const [anchorMode, setAnchorMode] = useState('beside')
+  const [busy, setBusy] = useState(false)
+  const prevSigRef = useRef('')
+
+  useEffect(() => {
+    let frame = 0
+    let disposed = false
+    let last = 0
+
+    const poll = (now) => {
+      if (disposed) return
+      if (now - last >= 120) {
+        last = now
+        const api = apiRef.current
+        if (api !== null) {
+          const next = computeSelectionToolbarState(api.getSceneElements(), api.getAppState())
+          const sig = `${next.visible}:${next.x}:${next.y}:${next.placement}:${next.singleImageId}:${next.selectedIds.join(',')}`
+          if (sig !== prevSigRef.current) {
+            prevSigRef.current = sig
+            setBar(next)
+            if (!next.visible) setActiveDrawer(null)
+          }
+        }
+      }
+      frame = window.requestAnimationFrame(poll)
+    }
+    frame = window.requestAnimationFrame(poll)
+    return () => {
+      disposed = true
+      window.cancelAnimationFrame(frame)
+    }
+  }, [apiRef])
+
+  const submitRedraw = useCallback(async () => {
+    if (busy || redrawPrompt.trim() === '') return
+    setBusy(true)
+    try {
+      const ok = await onRedrawSelection(redrawPrompt.trim(), anchorMode, bar.selectedIds)
+      if (ok) {
+        setRedrawPrompt('')
+        setActiveDrawer(null)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }, [anchorMode, bar.selectedIds, busy, onRedrawSelection, redrawPrompt])
+
+  if (!bar.visible) return null
+
+  return (
+    <div
+      className={`dxc-selection-bar ${bar.placement === 'below' ? 'dxc-selection-bar--below' : ''}`}
+      style={{ left: `${bar.x}px`, top: `${bar.y}px` }}
+      onPointerDown={e => e.stopPropagation()}
+    >
+      <div className="dxc-selection-capsule">
+        <button
+          type="button"
+          className="dxc-capsule-btn"
+          onClick={() => setActiveDrawer(current => current === 'redraw' ? null : 'redraw')}
+          disabled={busy}
+        >
+          <SparklesIcon size={13} />
+          <span>{t('ai.redraw')}</span>
+        </button>
+        {bar.singleImageId !== null && (
+          <button
+            type="button"
+            className="dxc-capsule-btn"
+            onClick={() => setActiveDrawer(current => current === 'split' ? null : 'split')}
+            disabled={busy}
+          >
+            <LayersIcon size={13} />
+            <span>{t('ai.splitLayers')}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="dxc-capsule-btn"
+          onClick={() => void onSendSelection()}
+          disabled={busy}
+        >
+          <SendIcon size={13} />
+          <span>{t('ai.sendShort')}</span>
+        </button>
+      </div>
+
+      {activeDrawer === 'split' && bar.singleImageId !== null && (
+        <div className="dxc-ai-inline" style={{ width: '240px' }}>
+          <button
+            type="button"
+            className="dxc-button dxc-primary"
+            disabled={busy}
+            onClick={() => { setActiveDrawer(null); void onSplitLayers(bar.singleImageId) }}
+          >
+            {t('ai.splitAuto')}
+          </button>
+          <button
+            type="button"
+            className="dxc-button"
+            disabled={busy}
+            onClick={() => { setActiveDrawer(null); onOpenCustomLayers(bar.singleImageId) }}
+          >
+            {t('ai.splitManual')}
+          </button>
+        </div>
+      )}
+
+      {activeDrawer === 'redraw' && (
+        <div className="dxc-ai-inline">
+          <textarea
+            className="dxc-ai-textarea"
+            style={{ minHeight: '52px' }}
+            value={redrawPrompt}
+            autoFocus
+            placeholder={t('ai.redrawPlaceholder')}
+            onChange={e => setRedrawPrompt(e.target.value)}
+            onKeyDown={e => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault()
+                void submitRedraw()
+              } else if (e.key === 'Escape') {
+                setActiveDrawer(null)
+              }
+            }}
+          />
+          <div className="dxc-ai-row" style={{ justifyContent: 'space-between' }}>
+            <div className="dxc-ai-tabs">
+              <button
+                type="button"
+                className={`dxc-ai-tab ${anchorMode === 'beside' ? 'dxc-ai-tab--active' : ''}`}
+                onClick={() => setAnchorMode('beside')}
+              >
+                {t('ai.placeBeside')}
+              </button>
+              <button
+                type="button"
+                className={`dxc-ai-tab ${anchorMode === 'replace' ? 'dxc-ai-tab--active' : ''}`}
+                onClick={() => setAnchorMode('replace')}
+              >
+                {t('ai.placeReplace')}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="dxc-button dxc-primary"
+              disabled={busy || redrawPrompt.trim() === ''}
+              onClick={() => void submitRedraw()}
+            >
+              {busy ? t('ai.generating') : t('ai.redraw')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

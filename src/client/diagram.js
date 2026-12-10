@@ -5674,16 +5674,26 @@ export function rerouteArrows(elements) {
 }
 
 /**
- * Materialise image elements whose bytes were already handed to the editor.
- *
- * The file must be in the editor (via `addFiles`) before this runs, or the
- * element has nothing to draw; `materialize` still gives it the same shape a
- * hand-inserted image has, including the restored defaults Excalidraw expects.
- * @param placements - `{ id, fileId, x, y, width, height }`.
- * @returns live elements.
+ * Build live Excalidraw image elements (and optional parent Layer Frames).
+ * @param placements - `{ id, fileId, x, y, width, height, frameId?, customData? }`.
+ * @param frames - optional `{ id, name, x, y, width, height }`.
+ * @returns live elements (frames first, then images in z-order).
  */
-export function imageElements(placements) {
-  const skeletons = placements.map(placement => ({
+export function imageElements(placements, frames = []) {
+  const frameSkeletons = (Array.isArray(frames) ? frames : []).map(frame => ({
+    id: frame.id,
+    type: 'frame',
+    name: frame.name ?? null,
+    x: frame.x,
+    y: frame.y,
+    width: frame.width,
+    height: frame.height,
+    strokeColor: '#bbb',
+    backgroundColor: 'transparent',
+    roughness: 0,
+    roundness: null,
+  }))
+  const imageSkeletons = (Array.isArray(placements) ? placements : []).map(placement => ({
     id: placement.id,
     type: 'image',
     fileId: placement.fileId,
@@ -5702,6 +5712,8 @@ export function imageElements(placements) {
     strokeStyle: 'solid',
     roughness: 1,
     opacity: 100,
+    ...(typeof placement.frameId === 'string' && placement.frameId !== '' ? { frameId: placement.frameId } : {}),
+    ...(placement.customData !== undefined ? { customData: placement.customData } : {}),
   }))
-  return materialize(skeletons)
+  return materialize([...frameSkeletons, ...imageSkeletons])
 }

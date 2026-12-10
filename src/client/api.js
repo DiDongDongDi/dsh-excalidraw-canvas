@@ -152,4 +152,12 @@ export const canvasApi = {
     session,
     ...(scene !== undefined && scene !== null ? { scene } : {}),
   }),
+  /** Read masked Image Backend settings and named profiles. */
+  imageConfig: () => get('/image-config'),
+  /** Merge partial Image Backend settings into $DSH_HOME/excalidraw-canvas/image-settings.json. */
+  saveImageConfig: (patch) => post('/image-config', patch),
+  /** Probe connectivity/auth for the active or candidate Image Backend. */
+  testImageConfig: (body = {}) => post('/image-config/test', body),
+  /** Generate or edit raster image(s) via the active Image Backend and place onto the Canvas. */
+  generateImage: (body) => post('/generate', body),
 }
