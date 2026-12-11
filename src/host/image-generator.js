@@ -1077,24 +1077,17 @@ export async function upscaleImage({ backend, reference, imageSize = '4K', promp
   const model = resolveNanoBananaModel(backend)
   const refMime = reference.mimeType || 'image/png'
   const refBase64 = Buffer.from(reference.bytes).toString('base64')
-  const instruction = typeof prompt === 'string' && prompt.trim() !== ''
-    ? prompt.trim()
-    : `Upscale this image to crisp ${tier} resolution while preserving its exact composition, details, colors, and aspect ratio.`
-
+  // The UpsamplING task rejects any text part:
+  //   HTTP 400 "Upsampling doesn't accept text in the request; send only images."
+  // so `prompt` is accepted for call-site compatibility and deliberately not sent.
   const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 120_000) : 120_000
   const outcome = await postGeminiTaskWithFallback({
     backend,
     model,
-    contentsParts: [
-      { inlineData: { mimeType: refMime, data: refBase64 } },
-      { text: instruction },
-    ],
+    contentsParts: [{ inlineData: { mimeType: refMime, data: refBase64 } }],
     imageConfig: { task: 'UPSCALE', imageSize: tier },
     responseModalities: ['IMAGE'],
-    interactionInput: [
-      { type: 'image', mime_type: refMime, data: refBase64 },
-      { type: 'text', text: instruction },
-    ],
+    interactionInput: [{ type: 'image', mime_type: refMime, data: refBase64 }],
     interactionConfig: { image_config: { task: 'upscale', image_size: tier } },
     interactionResponseFormat: { type: 'image', mime_type: 'image/png', image_size: tier },
     timeoutMs: budget,

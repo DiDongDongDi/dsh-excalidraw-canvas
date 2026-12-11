@@ -92,6 +92,21 @@ test('upscaleImage calls :generateContent with task=UPSCALE and imageSize=4K', a
   assert.equal(stub.requests[0].url, `/v1beta/models/${DECOMPOSE_MODEL}:generateContent`)
   assert.equal(stub.requests[0].body.generationConfig.imageConfig.task, 'UPSCALE')
   assert.equal(stub.requests[0].body.generationConfig.imageConfig.imageSize, '4K')
+  // The UpsamplING task rejects text: "Upsampling doesn't accept text in the request; send only images."
+  const parts = stub.requests[0].body.contents?.[0]?.parts ?? []
+  assert.equal(parts.filter(part => 'text' in part).length, 0, 'upscale must send images only')
+  assert.equal(parts.filter(part => part.inlineData).length, 1, 'upscale must send the reference image')
+
+  // A prompt passed for call-site compatibility must not leak into the request either.
+  const withPrompt = await upscaleImage({
+    backend: { provider: 'gemini', baseUrl: stub.baseUrl, model: 'gemini-2.5-flash-image', apiKey: 'k' },
+    reference: { bytes: TINY_PNG, mimeType: 'image/png' },
+    imageSize: '2K',
+    prompt: 'make it sharper',
+  })
+  assert.equal(withPrompt.ok, true)
+  const promptParts = stub.requests[1].body.contents?.[0]?.parts ?? []
+  assert.equal(promptParts.filter(part => 'text' in part).length, 0, 'a prompt must not be sent on upscale')
 })
 
 test('upscaleImage falls back once to v1beta/interactions when :generateContent rejects task with 400', async (t) => {
@@ -123,6 +138,8 @@ test('upscaleImage falls back once to v1beta/interactions when :generateContent 
   assert.equal(stub.requests[1].headers['api-revision'], INTERACTIONS_REVISION)
   assert.equal(stub.requests[1].body.generation_config.image_config.task, 'upscale')
   assert.equal(stub.requests[1].body.response_format.image_size, '2K')
+  const inputTypes = (stub.requests[1].body.input ?? []).map(entry => entry.type)
+  assert.deepEqual(inputTypes, ['image'], 'the interactions transport must send the image alone')
 })
 
 test('upscaleImage guards non-Gemini backend and missing reference without network calls', async () => {
