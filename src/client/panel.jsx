@@ -33,6 +33,7 @@ import {
   ThemeAutoIcon,
 } from './icons.jsx'
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
+import { createClientWebpDerivative } from './image-compress.js'
 
 /**
  * Take the canvas element fullscreen, or leave it.
@@ -381,6 +382,55 @@ function base64Of(blob) {
   })
 }
 
+/** Encode a Blob as a full `data:<mime>;base64,...` URL. */
+function dataUrlOf(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(reader.error ?? new Error('could not read asset blob'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/**
+ * Hydrate any sidecar `assetUrl` entries in `scene.files` into browser `dataURL`s
+ * via parallel immutable HTTP GETs (concurrency cap 6).
+ * @param scene - Excalidraw scene envelope from `/api/scene` or conflict payload.
+ * @returns a new scene object with hydrated `files`.
+ */
+async function hydrateSceneAssetUrls(scene) {
+  const rawFiles = scene?.files && typeof scene.files === 'object' ? scene.files : {}
+  const entries = Object.entries(rawFiles)
+  const pending = entries.filter(([, file]) => file && typeof file.assetUrl === 'string' && file.assetUrl !== '' && !file.dataURL)
+  if (pending.length === 0) return scene
+  const hydratedFiles = { ...rawFiles }
+  const concurrency = 6
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < pending.length) {
+      const idx = cursor
+      cursor += 1
+      const [id, file] = pending[idx]
+      try {
+        const res = await fetch(file.assetUrl)
+        if (!res.ok) continue
+        const blob = await res.blob()
+        const dataURL = await dataUrlOf(blob)
+        hydratedFiles[id] = {
+          ...file,
+          id: file.id ?? id,
+          mimeType: file.mimeType || blob.type || 'image/png',
+          dataURL,
+        }
+      } catch {
+        // Leave entry as-is if transient fetch failed; canvas still renders other elements.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, worker))
+  return { ...scene, files: hydratedFiles }
+}
+
 /**
  * Equality key for "what the user would call a change": the elements plus the
  * canvas background, which is the only app state the file carries.
@@ -706,6 +756,8 @@ function renderPanel(props) {
   const apiRef = useRef(null)
   const revRef = useRef('0:0')
   const baseSceneRef = useRef(null)
+  const syncedFileIdsRef = useRef(new Set())
+  const storageSettingsRef = useRef({ storageMode: 'sidecar', imageCompression: 'lossless', webpQuality: 0.9, maxImageDimension: 0 })
   const docFormatRef = useRef('excalidraw')
   const dirtyRef = useRef(null)
   const savedRef = useRef('')
@@ -836,12 +888,15 @@ function renderPanel(props) {
       if (loadingRef.current !== key) return
       // A canvas that does not exist yet still needs an editable empty scene,
       // otherwise the editor cannot mount and nothing can be drawn into it.
-      const loaded = payload.exists === true && payload.scene !== null
+      const rawLoaded = payload.exists === true && payload.scene !== null
         ? payload.scene
         : { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [], files: {} }
+      const loaded = await hydrateSceneAssetUrls(rawLoaded)
+      if (loadingRef.current !== key) return
       setScene(loaded)
       revRef.current = payload.rev
       baseSceneRef.current = loaded
+      syncedFileIdsRef.current = new Set(Object.keys(loaded.files ?? {}))
       docFormatRef.current = payload.format ?? formatOfTarget(next)
       savedRef.current = fingerprint(loaded.elements, loaded.appState?.viewBackgroundColor)
       stampRef.current = sceneStamp(loaded.elements ?? [], loaded.appState?.viewBackgroundColor)
@@ -886,6 +941,15 @@ function renderPanel(props) {
     } catch {
       return null
     }
+  }, [])
+
+  // Load storage & optional display compression preferences once on mount.
+  useEffect(() => {
+    let cancelled = false
+    void canvasApi.storageConfig().then(cfg => {
+      if (!cancelled && cfg && typeof cfg === 'object') storageSettingsRef.current = cfg
+    }).catch(() => {})
+    return () => { cancelled = true }
   }, [])
 
   // Inventory polling keeps the picker current when the agent creates canvases.
@@ -949,7 +1013,7 @@ function renderPanel(props) {
    * @param attempt - 0 for the first try, 1 for the rebase retry.
    * @returns whether the document reached disk.
    */
-  const flushOnce = useCallback(async (attempt) => {
+  const flushOnce = useCallback(async (attempt, forceFileIds = null) => {
     const payload = dirtyRef.current
     if (payload === null) return true
     dirtyRef.current = null
@@ -965,10 +1029,56 @@ function renderPanel(props) {
         const rendered = await renderSceneBlob(apiRef.current, docFormat, EXPORT_SCALE, false, true)
         if (rendered !== null) imageBase64 = await base64Of(rendered.blob)
       }
-      const result = await canvasApi.save(payload.target, payload.scene, baseRev, sessionRef.current, false, imageBase64)
+
+      // Incremental delta save: for `.excalidraw`, omit already-synced image payloads
+      // and send `knownFileIds` so routine edits transfer only a few kilobytes.
+      let sceneToSend = payload.scene
+      let knownFileIds
+      const sentNewFileIds = []
+      if (current && docFormat === 'excalidraw') {
+        const allFiles = payload.scene.files && typeof payload.scene.files === 'object' ? payload.scene.files : {}
+        const referencedIds = new Set()
+        for (const el of payload.scene.elements ?? []) {
+          if (el && el.type === 'image' && typeof el.fileId === 'string' && el.fileId !== '') {
+            referencedIds.add(el.fileId)
+          }
+        }
+        const deltaFiles = {}
+        const keepIds = []
+        const storageCfg = storageSettingsRef.current
+        const wantsWebp = storageCfg?.storageMode === 'sidecar' && storageCfg?.imageCompression === 'webp'
+        for (const id of referencedIds) {
+          const forceThis = forceFileIds instanceof Set && forceFileIds.has(id)
+          if (!forceThis && syncedFileIdsRef.current.has(id)) {
+            keepIds.push(id)
+            continue
+          }
+          const fileEntry = allFiles[id]
+          if (!fileEntry) continue
+          sentNewFileIds.push(id)
+          if (wantsWebp && typeof fileEntry.dataURL === 'string' && !fileEntry.displayDataURL) {
+            const derived = await createClientWebpDerivative(fileEntry.dataURL, {
+              quality: storageCfg.webpQuality ?? 0.9,
+              maxDimension: storageCfg.maxImageDimension ?? 0,
+            })
+            deltaFiles[id] = derived ? { ...fileEntry, ...derived } : fileEntry
+          } else {
+            deltaFiles[id] = fileEntry
+          }
+        }
+        sceneToSend = { ...payload.scene, files: deltaFiles }
+        knownFileIds = keepIds
+      }
+
+      const result = await canvasApi.save(payload.target, sceneToSend, baseRev, sessionRef.current, false, imageBase64, knownFileIds)
       if (current) {
         revRef.current = result.rev
         baseSceneRef.current = payload.scene
+        if (Array.isArray(result.syncedFileIds)) {
+          syncedFileIdsRef.current = new Set(result.syncedFileIds)
+        } else {
+          for (const id of sentNewFileIds) syncedFileIdsRef.current.add(id)
+        }
         savedRef.current = fingerprint(payload.scene.elements, payload.scene.appState?.viewBackgroundColor)
         stampRef.current = sceneStamp(payload.scene.elements ?? [], payload.scene.appState?.viewBackgroundColor)
         setStatus(dirtyRef.current === null ? 'saved' : 'saving')
@@ -979,6 +1089,11 @@ function renderPanel(props) {
       if (error.status === 409) {
         const currentRev = error.payload?.rev
         const current = payload.key === latestRef.current.canvas
+        if (attempt === 0 && error.payload?.code === 'missing_files' && Array.isArray(error.payload?.missingFileIds)) {
+          // Host no longer has those files on disk (e.g. external replacement): re-upload only the missing ids.
+          dirtyRef.current = { ...payload, rev: typeof currentRev === 'string' ? currentRev : payload.rev }
+          return flushOnce(1, new Set(error.payload.missingFileIds.map(String)))
+        }
         if (attempt === 0 && typeof currentRev === 'string' && currentRev === revRef.current) {
           // The file holds the revision this panel just wrote; rebase and retry.
           dirtyRef.current = { ...payload, rev: currentRev }
@@ -986,7 +1101,8 @@ function renderPanel(props) {
         }
         // Element-level three-way merge when disk changed underneath local edits:
         // keep user-modified elements and adopt external additions/updates.
-        const outsideScene = error.payload?.scene
+        const rawOutsideScene = error.payload?.scene
+        const outsideScene = rawOutsideScene ? await hydrateSceneAssetUrls(rawOutsideScene) : null
         const baseScene = baseSceneRef.current
         if (attempt === 0 && current && outsideScene && baseScene !== null && typeof currentRev === 'string') {
           const merged = mergeScenes(baseScene, outsideScene, payload.scene)
@@ -1011,6 +1127,7 @@ function renderPanel(props) {
             }
             revRef.current = currentRev
             baseSceneRef.current = outsideScene
+            syncedFileIdsRef.current = new Set(Object.keys(outsideScene.files ?? {}))
             stampRef.current = sceneStamp(merged.scene.elements, merged.scene.appState?.viewBackgroundColor)
             dirtyRef.current = { ...payload, scene: merged.scene, rev: currentRev }
             const retried = await flushOnce(1)
@@ -1303,12 +1420,37 @@ function renderPanel(props) {
    * which is what they need when they are about to paste it somewhere else.
    */
   const downloadCanvas = useCallback(async (format = 'png', scale = EXPORT_SCALE) => {
+    const rawLabel = targetLabel(latestRef.current.target) || 'canvas'
+    const label = rawLabel.replace(/\.excalidraw(?:\.(?:png|svg))?$/i, '') || 'canvas'
+    if (format === 'excalidraw') {
+      // Self-contained portable `.excalidraw` with all referenced images embedded inline.
+      let portableScene = null
+      try {
+        if (dirtyRef.current !== null) await flush()
+        const payload = await canvasApi.scene(latestRef.current.target, sessionRef.current, { hydrate: true })
+        if (payload?.scene) portableScene = payload.scene
+      } catch {
+        // Fall back to the live in-memory scene when Host fetch is unreachable.
+      }
+      if (portableScene === null && apiRef.current !== null) {
+        portableScene = sceneOf(apiRef.current)
+      }
+      if (portableScene === null) return false
+      const blob = new Blob([`${JSON.stringify(portableScene, null, 2)}\n`], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${label}.excalidraw`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+      return false
+    }
     const editable = format === 'excalidraw.png' || format === 'excalidraw.svg'
     const rendered = await renderCanvasBlob(format, scale, !editable, editable)
     if (rendered === null) return false
     const blob = rendered.blob
-    const rawLabel = targetLabel(latestRef.current.target) || 'canvas'
-    const label = rawLabel.replace(/\.excalidraw(?:\.(?:png|svg))?$/i, '') || 'canvas'
     // `jpeg` and `jpg` are the same thing, and the file wants `.jpg`.
     const extension = format === 'jpg' || format === 'jpeg' ? 'jpg' : format
     const url = URL.createObjectURL(blob)
@@ -1321,16 +1463,17 @@ function renderPanel(props) {
     // The browser needs the URL alive until the download starts.
     window.setTimeout(() => URL.revokeObjectURL(url), 10000)
     return rendered.scoped
-  }, [renderCanvasBlob])
+  }, [flush, renderCanvasBlob])
 
   /**
    * Download the picture, naming the file after its real format.
-   * @param format - `png`, `jpg`, `excalidraw.png`, or `excalidraw.svg`.
+   * @param format - `png`, `jpg`, `excalidraw.png`, `excalidraw.svg`, or `excalidraw`.
    */
   const downloadPicture = useCallback((format = 'png') => {
     void downloadCanvas(format).then(
       scoped => {
-        if (format === 'excalidraw.png') flash(t('export.downloadedEditablePng'))
+        if (format === 'excalidraw') flash(t('export.downloadedExcalidraw'))
+        else if (format === 'excalidraw.png') flash(t('export.downloadedEditablePng'))
         else if (format === 'excalidraw.svg') flash(t('export.downloadedEditableSvg'))
         else if (format === 'jpg') flash(t(scoped ? 'export.downloadedJpgSelection' : 'export.downloadedJpg'))
         else flash(t(scoped ? 'export.downloadedSelection' : 'export.downloaded'))
@@ -2109,6 +2252,14 @@ function renderPanel(props) {
                 onClick={() => { setFormatMenu(null); downloadPicture('excalidraw.svg') }}
               >
                 {t('format.excalidrawSvg')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="dxc-menu-item"
+                onClick={() => { setFormatMenu(null); downloadPicture('excalidraw') }}
+              >
+                {t('format.excalidrawJson')}
               </button>
             </div>
           )}

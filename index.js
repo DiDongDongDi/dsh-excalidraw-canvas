@@ -9,7 +9,7 @@
  * @module dsh-excalidraw-canvas
  */
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -28,14 +28,72 @@ import {
 } from './src/host/excalidraw-image.js'
 import { exportSceneHeadless } from './src/host/headless-export.js'
 import { commitWithRetry } from './src/host/guarded-write.js'
-import { publicImageConfig, resolveImageBackend, saveImageConfig, testImageBackend } from './src/host/image-settings.js'
-import { generateImagesBatch } from './src/host/image-generator.js'
+import { clampConcurrency, publicImageConfig, resolveImageBackend, saveImageConfig, testImageBackend } from './src/host/image-settings.js'
+import { decomposeImage, generateImagesBatch, segmentImage } from './src/host/image-generator.js'
+import { readStorageSettings, saveStorageSettings } from './src/host/storage-settings.js'
+import {
+  collectStorageStats,
+  deduplicateSceneFiles,
+  dehydrateSceneFiles,
+  gcSidecarAssets,
+  hydrateSceneFiles,
+  pruneOrphanFiles,
+  readSidecarAsset,
+} from './src/host/asset-store.js'
+import { createHostDisplayCompressor } from './src/host/image-compress.js'
 import { parseMermaid } from './mermaid.js'
 
 export const name = 'excalidraw'
 export const inject = ['tools', 'webServer']
 
 /** Model-facing configuration. */
+/**
+ * Collect the Canvas elements a generated image was derived from.
+ *
+ * `reference` may be `"selection"`, `{ elementId }`, or an array of those; only
+ * explicit `elementId`s are usable for placement, because a selection resolves
+ * to whatever the user happened to have selected.
+ * @param reference - the tool's `reference` argument.
+ * @returns the unique element ids, in the order they were given.
+ */
+export function referenceTargetIds(reference) {
+  const ids = []
+  const collect = (entry) => {
+    if (entry === null || typeof entry !== 'object') return
+    const elementId = entry.elementId
+    if (typeof elementId === 'string' && elementId !== '') ids.push(elementId)
+  }
+  if (Array.isArray(reference)) reference.forEach(collect)
+  else collect(reference)
+  return [...new Set(ids)]
+}
+
+/**
+ * Decide where a generated image lands.
+ *
+ * An edit belongs next to the image it edited, so a `reference` element is used
+ * as the placement target even when the caller gave no `targetId`; without this
+ * the result fell through to "below everything on the Canvas", which on a large
+ * canvas is nowhere near the source.
+ * @param options - `{ anchor?, targetId?, targetIds?, reference? }`.
+ * @returns `{ anchor, targetIds }` ready for `planImagePlacements`.
+ */
+export function resolvePlacementAnchor({ anchor, targetId, targetIds, reference } = {}) {
+  const explicit = [
+    ...(Array.isArray(targetIds) ? targetIds.map(String).filter(Boolean) : []),
+    ...(typeof targetId === 'string' && targetId !== '' ? [targetId] : []),
+  ]
+  if (explicit.length > 0) {
+    return { anchor: anchor ?? 'beside', targetIds: [...new Set(explicit)] }
+  }
+  const fromReference = referenceTargetIds(reference)
+  const wantsBesideSource = anchor === undefined || anchor === 'beside' || anchor === 'replace'
+  if (wantsBesideSource && fromReference.length > 0) {
+    return { anchor: anchor ?? 'beside', targetIds: fromReference }
+  }
+  return { anchor: anchor ?? 'below', targetIds: [] }
+}
+
 export const Config = z.object({
   /** Directory holding the `.excalidraw` documents, relative to the workspace root. */
   directory: z.string().default('excalidraw'),
@@ -66,7 +124,11 @@ const SHAPES = ['rect', 'round', 'ellipse', 'diamond', 'text', 'start', 'end']
 const COLORS = ['blue', 'green', 'red', 'yellow', 'violet', 'orange', 'teal', 'gray', 'white',
   'tintRed', 'tintYellow', 'tintGreen', 'tintBlue', 'tintOrange', 'tintViolet', 'tintTeal', 'tintGray']
 const EDGE_COLORS = ['blue', 'green', 'red', 'yellow', 'violet', 'orange', 'teal', 'gray']
-const MAX_BODY_BYTES = 32 * 1024 * 1024
+// A Canvas holds its images inline in `scene.files`, so a document with a handful
+// of photos is tens of megabytes and the panel posts that whole scene back on every
+// save. At 32 MiB the save came back 413 and the panel reported a bare "refused:
+// null", which looked like a placement bug. Keep the guard, but size it for images.
+const MAX_BODY_BYTES = 96 * 1024 * 1024
 
 /** A failure that carries the HTTP status the route answers with. */
 class HttpError extends Error {
@@ -202,6 +264,9 @@ function resolveTarget(ctx, config, request) {
   }
 }
 
+/** Stat-keyed metadata cache for `listCanvases` so large scenes are never re-parsed when unchanged. */
+const canvasListCache = new Map()
+
 /**
  * List the canvases in one workspace's canvas folder.
  * @param ctx - plugin context.
@@ -225,18 +290,41 @@ async function listCanvases(ctx, config, sessionId) {
     const name = format === 'excalidraw' ? entry.slice(0, -'.excalidraw'.length) : entry
     const file = join(folder, entry)
     try {
+      const info = await stat(file)
+      const cached = canvasListCache.get(file)
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+        canvases.push({
+          ...cached.entry,
+          name,
+          format,
+          path: `${config.directory}/${entry}`.replace(/\\/g, '/'),
+        })
+        continue
+      }
       const document = await readDocument(file)
-      const count = Array.isArray(document.scene?.elements)
-        ? document.scene.elements.filter(element => element?.isDeleted !== true).length
-        : 0
-      canvases.push({
+      const liveElements = Array.isArray(document.scene?.elements)
+        ? document.scene.elements.filter(element => element?.isDeleted !== true)
+        : []
+      const count = liveElements.length
+      const imageCount = liveElements.filter(element => element?.type === 'image').length
+      const filesObj = document.scene?.files && typeof document.scene.files === 'object' ? document.scene.files : {}
+      const fileValues = Object.values(filesObj)
+      const hasSidecar = fileValues.some(f => typeof f?.assetPath === 'string' && f.assetPath !== '')
+      const hasInline = fileValues.some(f => typeof f?.dataURL === 'string' && f.dataURL !== '')
+      const storageMode = hasSidecar && !hasInline ? 'sidecar' : (hasInline ? 'inline' : 'empty')
+      const record = {
         name,
         format,
         path: `${config.directory}/${entry}`.replace(/\\/g, '/'),
         rev: document.rev,
         updatedAt: document.updatedAt,
         elementCount: count,
-      })
+        imageCount,
+        fileBytes: info.size,
+        storageMode,
+      }
+      canvasListCache.set(file, { mtimeMs: info.mtimeMs, size: info.size, entry: record })
+      canvases.push(record)
     } catch {
       // A plain PNG/SVG without an embedded scene in the folder must not break the picker.
     }
@@ -269,7 +357,7 @@ function resourceAddressOf(sessionId, root, file) {
  * @param file - absolute document path.
  * @returns the scene, or `exists: false` when the document is absent.
  */
-async function readDocument(file) {
+async function readDocument(file, options = {}) {
   let raw
   try {
     raw = await readFile(file)
@@ -286,9 +374,16 @@ async function readDocument(file) {
   } catch (error) {
     throw new HttpError(500, String(error?.message ?? error))
   }
+  let scene = decoded.scene
+  if (options.hydrate === true && scene) {
+    scene = await hydrateSceneFiles(scene, dirname(file), {
+      mode: 'inline',
+      preferOriginal: options.preferOriginal === true,
+    })
+  }
   return {
     exists: true,
-    scene: decoded.scene,
+    scene,
     format: decoded.format,
     converted: decoded.converted,
     rev: `${Math.round(info.mtimeMs)}:${info.size}`,
@@ -337,7 +432,7 @@ async function withDocumentLock(file, run) {
  * @param expectedRev - revision the caller based its scene on, if it read one.
  * @returns the new revision string.
  */
-async function writeDocument(file, scene, expectedRev, renderedBytes = null) {
+async function writeDocument(file, scene, expectedRev, renderedBytes = null, writeOpts = {}) {
   return withDocumentLock(file, async () => {
     if (typeof expectedRev === 'string') {
       const current = await readDocument(file)
@@ -346,6 +441,34 @@ async function writeDocument(file, scene, expectedRev, renderedBytes = null) {
     }
     let imageBytes = renderedBytes
     const format = documentFormatOf(file)
+    const canvasDir = dirname(file)
+    const storageSettings = writeOpts.storageSettings ?? await readStorageSettings()
+
+    // Safe orphan GC: live autosaves preserve files referenced by soft-deleted
+    // undo elements; explicit optimize/migrate (`pruneDeleted: true`) reclaims stale deleted elements too.
+    let preparedScene = pruneOrphanFiles(scene, {
+      includeDeletedElements: writeOpts.pruneDeleted !== true,
+    }).scene
+
+    if (format === 'excalidraw.png' || format === 'excalidraw.svg') {
+      // Portable image formats always embed inline files so they open standalone anywhere.
+      preparedScene = await hydrateSceneFiles(preparedScene, canvasDir, { mode: 'inline' })
+    } else if (storageSettings.storageMode === 'sidecar') {
+      const compressDisplay = createHostDisplayCompressor(storageSettings)
+      const dehydrated = await dehydrateSceneFiles(preparedScene, canvasDir, {
+        compressDisplay,
+        restoreLossless: storageSettings.imageCompression === 'lossless' && writeOpts.applyCompressionPolicy === true,
+      })
+      preparedScene = dehydrated.scene
+    } else {
+      // `inline` mode: hydrate any sidecar refs back to dataURL and deduplicate identical blobs.
+      preparedScene = await hydrateSceneFiles(preparedScene, canvasDir, {
+        mode: 'inline',
+        preferOriginal: storageSettings.imageCompression === 'lossless',
+      })
+      preparedScene = deduplicateSceneFiles(preparedScene).scene
+    }
+
     if (imageBytes === null && (format === 'excalidraw.png' || format === 'excalidraw.svg')) {
       try {
         const existing = await readFile(file)
@@ -355,12 +478,13 @@ async function writeDocument(file, scene, expectedRev, renderedBytes = null) {
         // File does not exist yet; encodeDocumentFile will fall back to a valid placeholder.
       }
     }
-    const payload = encodeDocumentFile(file, scene, imageBytes)
-    await mkdir(dirname(file), { recursive: true })
+    const payload = encodeDocumentFile(file, preparedScene, imageBytes)
+    await mkdir(canvasDir, { recursive: true })
     const temporary = `${file}.${randomUUID()}.tmp`
     await writeFile(temporary, payload)
     await rename(temporary, file)
     const info = await stat(file)
+    canvasListCache.delete(file)
     return `${Math.round(info.mtimeMs)}:${info.size}`
   })
 }
@@ -721,6 +845,14 @@ export async function apply(ctx, config) {
     },
   }), 'dsh-excalidraw-canvas: client heartbeat')
 
+  /** Build a document-relative binary asset URL for one sidecar asset filename. */
+  const assetUrlFor = (identity, filename) => {
+    const params = new URLSearchParams({ ref: filename })
+    if (identity.session) params.set('session', identity.session)
+    if (identity.path) params.set('path', identity.path)
+    return `plugins/dsh-excalidraw-canvas/api/asset-file?${params.toString()}`
+  }
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: `${ROUTE}/api/scene`,
@@ -729,14 +861,23 @@ export async function apply(ctx, config) {
         const url = new URL(request.url ?? '/', 'http://localhost')
         const identity = identityOf(requestOf(url.searchParams))
         const canvas = identity.name
-        const document = await readDocument(identity.file)
+        const hydrateInline = url.searchParams.get('hydrate') === '1'
+        const preferOriginal = url.searchParams.get('preferOriginal') === '1'
+        const document = await readDocument(identity.file, { hydrate: hydrateInline, preferOriginal })
+        let sceneOut = document.scene
+        if (!hydrateInline && sceneOut) {
+          sceneOut = await hydrateSceneFiles(sceneOut, dirname(identity.file), {
+            mode: 'urls',
+            assetUrlBuilder: filename => assetUrlFor(identity, filename),
+          })
+        }
         sendJson(response, 200, {
           name: canvas,
           format: document.format ?? identity.format,
           exists: document.exists,
           rev: document.rev,
           updatedAt: document.updatedAt,
-          scene: document.scene,
+          scene: sceneOut,
           ops: (queues.get(identity.key)?.ops ?? []).map(entry => entry.op),
           opIds: (queues.get(identity.key)?.ops ?? []).map(entry => entry.id),
         })
@@ -745,6 +886,38 @@ export async function apply(ctx, config) {
       }
     },
   }), 'dsh-excalidraw-canvas: scene read')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/asset-file`,
+    handler: async (request, response) => {
+      try {
+        if (request.method !== 'GET') throw new HttpError(405, 'GET required')
+        const url = new URL(request.url ?? '/', 'http://localhost')
+        const ref = url.searchParams.get('ref') ?? ''
+        const session = url.searchParams.get('session') ?? undefined
+        const canvasPath = url.searchParams.get('path') ?? undefined
+        let dir
+        if (typeof canvasPath === 'string' && canvasPath.trim() !== '') {
+          const identity = identityOf({ path: canvasPath, session })
+          dir = dirname(identity.file)
+        } else {
+          const workspace = workspaceOf(ctx, config, session)
+          dir = canvasFolder(resolve(workspace.root), config)
+        }
+        const loaded = await readSidecarAsset(dir, ref)
+        if (!loaded) throw new HttpError(404, 'asset not found')
+        response.writeHead(200, {
+          'content-type': loaded.mimeType,
+          'content-length': String(loaded.byteLength),
+          'cache-control': 'public, max-age=31536000, immutable',
+        })
+        response.end(loaded.buffer)
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: sidecar asset read')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -764,13 +937,48 @@ export async function apply(ctx, config) {
         }
         if (typeof body.baseRev === 'string' && body.baseRev !== current.rev && current.exists && body.baseRev !== '0:0') {
           noteRequest('save', { name: canvas, session: body.session ?? null, status: 409, file })
+          const conflictScene = current.scene
+            ? await hydrateSceneFiles(current.scene, dirname(file), {
+                mode: 'urls',
+                assetUrlBuilder: filename => assetUrlFor(identity, filename),
+              })
+            : null
           sendJson(response, 409, {
             error: 'the document changed on disk',
             rev: current.rev,
-            scene: current.scene,
+            scene: conflictScene,
           })
           return
         }
+
+        // Incremental delta save: reassemble omitted `knownFileIds` from the
+        // existing document on disk so routine edits only transfer kilobytes.
+        const incomingScene = body.scene ?? { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [], files: {} }
+        const mergedFiles = { ...(incomingScene.files && typeof incomingScene.files === 'object' ? incomingScene.files : {}) }
+        if (Array.isArray(body.knownFileIds) && body.knownFileIds.length > 0) {
+          const existingFiles = current.scene?.files && typeof current.scene.files === 'object' ? current.scene.files : {}
+          const missingFileIds = []
+          for (const rawId of body.knownFileIds) {
+            const id = String(rawId)
+            if (mergedFiles[id] !== undefined) continue
+            if (existingFiles[id] !== undefined) {
+              mergedFiles[id] = existingFiles[id]
+            } else {
+              missingFileIds.push(id)
+            }
+          }
+          if (missingFileIds.length > 0) {
+            sendJson(response, 409, {
+              error: 'some referenced files are missing on disk',
+              code: 'missing_files',
+              missingFileIds,
+              rev: current.rev,
+            })
+            return
+          }
+        }
+
+        const sceneToWrite = { ...incomingScene, files: mergedFiles }
         // Pass the revision this save was based on: the lock covers an in-process
         // race, this covers a file edited outside DSH between the check and the write.
         const renderedBytes = typeof body.image === 'string' && body.image !== ''
@@ -778,12 +986,13 @@ export async function apply(ctx, config) {
           : null
         const rev = await writeDocument(
           file,
-          body.scene ?? { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [] },
+          sceneToWrite,
           current.rev,
           renderedBytes,
         )
+        const syncedFileIds = Object.keys(pruneOrphanFiles(sceneToWrite, { includeDeletedElements: true }).scene.files ?? {})
         noteRequest('save', { name: canvas, session: body.session ?? null, status: 200, file })
-        sendJson(response, 200, { name: canvas, rev })
+        sendJson(response, 200, { name: canvas, rev, syncedFileIds })
       } catch (error) {
         noteRequest('save', { status: error.status ?? 500, error: String(error.message ?? error) })
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
@@ -921,6 +1130,146 @@ export async function apply(ctx, config) {
     },
   }), 'dsh-excalidraw-canvas: image generate')
 
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/storage-config`,
+    handler: async (request, response) => {
+      try {
+        if (request.method === 'GET') {
+          sendJson(response, 200, await readStorageSettings())
+          return
+        }
+        if (request.method === 'PUT' || request.method === 'POST') {
+          const body = await readBody(request)
+          sendJson(response, 200, await saveStorageSettings(body))
+          return
+        }
+        throw new HttpError(405, 'GET or PUT required')
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: storage config')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/storage/stats`,
+    handler: async (request, response) => {
+      try {
+        if (request.method !== 'GET') throw new HttpError(405, 'GET required')
+        const url = new URL(request.url ?? '/', 'http://localhost')
+        const session = url.searchParams.get('session') ?? undefined
+        const workspace = workspaceOf(ctx, config, session)
+        const folder = canvasFolder(resolve(workspace.root), config)
+        let entries = []
+        try {
+          entries = (await readdir(folder)).filter(entry => isCanvasFile(entry)).map(entry => join(folder, entry))
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+        }
+        const stats = await collectStorageStats(folder, entries, async filePath => (await readDocument(filePath)).scene)
+        sendJson(response, 200, { folder, ...stats })
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: storage stats')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/storage/gc`,
+    handler: async (request, response) => {
+      try {
+        if (request.method !== 'POST') throw new HttpError(405, 'POST required')
+        const body = await readBody(request)
+        const session = typeof body.session === 'string' && body.session !== '' ? body.session : undefined
+        const workspace = workspaceOf(ctx, config, session)
+        const folder = canvasFolder(resolve(workspace.root), config)
+        let entries = []
+        try {
+          entries = (await readdir(folder)).filter(entry => isCanvasFile(entry)).map(entry => join(folder, entry))
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+        }
+        // Optionally prune stale deleted elements in `.excalidraw` documents before sweeping `.excalidraw-assets/`.
+        let prunedInlineFiles = 0
+        if (body.pruneDocuments !== false) {
+          const settings = await readStorageSettings()
+          for (const filePath of entries) {
+            if (documentFormatOf(filePath) !== 'excalidraw') continue
+            try {
+              const doc = await readDocument(filePath)
+              if (!doc.exists || !doc.scene) continue
+              const pruned = pruneOrphanFiles(doc.scene, { includeDeletedElements: false })
+              if (pruned.removedCount > 0 || (doc.scene.elements ?? []).length !== pruned.scene.elements.length) {
+                await writeDocument(filePath, pruned.scene, doc.rev, null, { storageSettings: settings, pruneDeleted: true })
+                prunedInlineFiles += pruned.removedCount
+              }
+            } catch {
+              // Skip any file currently racing an active write.
+            }
+          }
+        }
+        const result = await gcSidecarAssets(
+          folder,
+          entries,
+          async filePath => (await readDocument(filePath)).scene,
+          { force: body.force === true },
+        )
+        sendJson(response, 200, { ...result, prunedInlineFiles })
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: storage gc')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/storage/migrate`,
+    handler: async (request, response) => {
+      try {
+        if (request.method !== 'POST') throw new HttpError(405, 'POST required')
+        const body = await readBody(request)
+        const session = typeof body.session === 'string' && body.session !== '' ? body.session : undefined
+        const settings = (body.storageMode !== undefined || body.imageCompression !== undefined || body.maxImageDimension !== undefined || body.webpQuality !== undefined)
+          ? await saveStorageSettings(body)
+          : await readStorageSettings()
+        const workspace = workspaceOf(ctx, config, session)
+        const folder = canvasFolder(resolve(workspace.root), config)
+        let entries = []
+        try {
+          entries = (await readdir(folder)).filter(entry => documentFormatOf(entry) === 'excalidraw').map(entry => join(folder, entry))
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+        }
+        let migrated = 0
+        let beforeBytes = 0
+        let afterBytes = 0
+        for (const filePath of entries) {
+          try {
+            const beforeInfo = await stat(filePath)
+            beforeBytes += beforeInfo.size
+            const doc = await readDocument(filePath)
+            if (!doc.exists || !doc.scene) continue
+            await writeDocument(filePath, doc.scene, doc.rev, null, {
+              storageSettings: settings,
+              pruneDeleted: body.pruneDeleted === true,
+              applyCompressionPolicy: true,
+            })
+            const afterInfo = await stat(filePath)
+            afterBytes += afterInfo.size
+            migrated += 1
+          } catch {
+            // Skip files currently locked or racing an editor save.
+          }
+        }
+        sendJson(response, 200, { ok: true, settings, migrated, beforeBytes, afterBytes })
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: storage migrate')
+
   // Register the bundled `excalidraw-design` skill through DSH's canonical
   // `skills.registerProvider` API (with `skills.register` fallback for minimal
   // test harnesses). Calling `registerProvider` directly on the injected scope
@@ -941,11 +1290,13 @@ export async function apply(ctx, config) {
     const skillMeta = {
       name: 'excalidraw-design',
       description: 'Design posters, illustrations, visual assets, sketch-to-image redraws, multi-layer RGBA depth '
-        + 'compositions, and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas.',
-      whenToUse: 'The user asks to design or create a poster, banner, promo visual, illustration, moodboard, sketch '
-        + 'redraw, or multi-layer RGBA decomposition on the Excalidraw canvas; or asks to draw, sketch, diagram, or '
-        + 'update a flow, architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, '
-        + 'pyramid, or Mermaid diagram in the Excalidraw canvas panel.',
+        + 'compositions (segmentation, decomposition, matting), and editable Excalidraw/Mermaid diagrams directly on '
+        + 'the DSH Excalidraw canvas with the excalidraw_* tools.',
+      whenToUse: 'The user asks to design or create a poster, banner, promo visual, illustration, moodboard, or sketch '
+        + 'redraw; to split an image into layers, 分层, 拆层, 抠图, 抠出主体, make a parallax/depth stack, segment a '
+        + 'subject, or fix a layer stack that does not line up; or to draw, sketch, diagram, or update a flow, '
+        + 'architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid '
+        + 'diagram in the Excalidraw canvas panel.',
       invocation: { modelInvocable: true, userInvocable: true },
     }
     if (typeof skills.registerProvider === 'function') {
@@ -1418,12 +1769,13 @@ export async function apply(ctx, config) {
       write: async (scene, rev) => {
         let renderedBytes = null
         if (identity.format === 'excalidraw.png' || identity.format === 'excalidraw.svg') {
+          const hydratedScene = await hydrateSceneFiles(scene, dirname(identity.file), { mode: 'inline' })
           const rendered = await exportSceneHeadless({
-            scene,
+            scene: hydratedScene,
             format: identity.format === 'excalidraw.svg' ? 'svg' : 'png',
             scale: 2,
             packageDir: PACKAGE_DIR,
-            timeoutMs: config.exportTimeoutMs,
+            timeoutMs: typeof config.decomposeTimeoutMs === 'number' ? config.decomposeTimeoutMs : Math.max(300_000, config.exportTimeoutMs ?? 0),
           })
           if (rendered.ok === true) renderedBytes = rendered.bytes
         }
@@ -2257,8 +2609,13 @@ export async function apply(ctx, config) {
     for (const el of picked) {
       if (el.type === 'image' && el.fileId && allFiles[el.fileId]) scopedFiles[el.fileId] = allFiles[el.fileId]
     }
+    const hydratedScoped = await hydrateSceneFiles(
+      { ...document.scene, elements: picked, files: scopedFiles },
+      dirname(identity.file),
+      { mode: 'inline' },
+    )
     const rendered = await exportSceneHeadless({
-      scene: { ...document.scene, elements: picked, files: scopedFiles },
+      scene: hydratedScoped,
       format: 'png',
       scale,
       packageDir: PACKAGE_DIR,
@@ -2430,8 +2787,17 @@ export async function apply(ctx, config) {
       if (typeof entry?.elementId === 'string' && entry.elementId !== '') {
         const doc = await readDocument(target.file)
         const el = (doc.scene?.elements ?? []).find(e => e?.isDeleted !== true && e.id === entry.elementId)
-        if (el && el.type === 'image' && el.fileId && doc.scene?.files?.[el.fileId]?.dataURL) {
-          const fileObj = doc.scene.files[el.fileId]
+        const fileObj = el && el.type === 'image' && el.fileId ? doc.scene?.files?.[el.fileId] : null
+        // Always prefer the untouched original binary in `.excalidraw-assets/` when sidecar-backed.
+        const sidecarRef = fileObj?.originalAssetPath || fileObj?.assetPath
+        if (sidecarRef) {
+          const loaded = await readSidecarAsset(dirname(target.file), sidecarRef)
+          if (loaded) {
+            out.push({ bytes: loaded.buffer, mimeType: loaded.mimeType ?? sniffImage(loaded.buffer) ?? 'image/png', sourceRef: `element:${el.id}` })
+            continue
+          }
+        }
+        if (fileObj?.dataURL) {
           const b64 = String(fileObj.dataURL).split(',')[1] ?? ''
           const bytes = Buffer.from(b64, 'base64')
           out.push({ bytes, mimeType: fileObj.mimeType ?? sniffImage(bytes) ?? 'image/png', sourceRef: `element:${el.id}` })
@@ -2464,6 +2830,15 @@ export async function apply(ctx, config) {
     }
     return out
   }
+
+  /**
+   * Prompt recorded for a layer the decomposition returned but nobody described.
+   * @param index - zero-based layer index in the response.
+   * @returns the prompt text.
+   */
+  const buildLayerFallbackPrompt = index => (index === 0
+    ? 'Inpainted opaque background plate from the layer decomposition request'
+    : `Registered transparent layer ${index} from the layer decomposition request`)
 
   /**
    * Shared Host pipeline for `excalidraw_generate_image` and `POST /api/generate`.
@@ -2507,6 +2882,14 @@ export async function apply(ctx, config) {
       return { applied: false, status: 400, summary: 'Provide either "prompt" or a non-empty "items" array.', placed: [], failed: [] }
     }
 
+    const requestedMode = String(args.mode ?? '').toLowerCase()
+    if (requestedMode !== 'decompose' && requestedMode !== 'segment') {
+      const missing = items.findIndex(entry => typeof entry?.prompt !== 'string' || entry.prompt.trim() === '')
+      if (missing >= 0) {
+        return { applied: false, status: 400, summary: `items[${missing}] has no "prompt"; only mode="decompose" accepts a layer "description" instead.`, placed: [], failed: [] }
+      }
+    }
+
     let references = []
     try {
       references = await resolveGenerationReference(target, args.reference)
@@ -2524,12 +2907,105 @@ export async function apply(ctx, config) {
       quality: entry.quality ?? args.quality,
     }))
 
-    const batchOutcomes = await generateImagesBatch({
-      backend,
-      items: preparedItems,
-      references,
-      concurrency: args.concurrency ?? resolvedBackend.concurrency,
-    })
+    // `mode: "decompose"` uses the model's own layer decomposition: one request
+    // returns 3-6 registered full-canvas layers, so no layer is re-composed on
+    // its own. Generating them separately is what enlarged the subject.
+    const mode = String(args.mode ?? '').toLowerCase()
+    const decomposeMode = mode === 'decompose'
+    const segmentMode = mode === 'segment'
+    let batchOutcomes
+    if (segmentMode) {
+      // One segmentation call per object: the model keeps the source pixels, so
+      // the cutouts stack back onto the plate at their original position and
+      // scale. Decomposition re-imagines each layer, which is what moved them.
+      const specs = preparedItems
+      const cap = clampConcurrency(args.concurrency ?? resolvedBackend.concurrency)
+      const outcomes = []
+      for (let offset = 0; offset < specs.length; offset += cap) {
+        const chunk = specs.slice(offset, offset + cap)
+        const chunkResults = await Promise.all(chunk.map(async (item, idx) => {
+          const description = item.description ?? item.prompt ?? item.label
+          const result = await segmentImage({
+            backend,
+            description,
+            references,
+            aspectRatio: item.aspectRatio ?? args.aspectRatio,
+            imageSize: args.imageSize,
+            timeoutMs: config.exportTimeoutMs,
+          })
+          return { index: offset + idx, item, ...result }
+        }))
+        outcomes.push(...chunkResults)
+        // Fail fast on a rate limit: the remaining objects are skipped, not retried.
+        if (chunkResults.some(entry => entry.ok !== true && entry.rateLimited === true)) break
+      }
+      batchOutcomes = outcomes
+    } else if (decomposeMode) {
+      const layerSpecs = preparedItems.map((item, index) => ({
+        ...item,
+        description: item.description ?? item.prompt,
+        label: item.label ?? item.layerId ?? `Layer ${index + 1}`,
+        layerId: item.layerId ?? `L${index + 1}`,
+        role: item.role ?? (index === 0 ? 'background' : 'layer'),
+        z: typeof item.z === 'number' ? item.z : index + 1,
+        transparent: item.transparent ?? index > 0,
+      }))
+      const decomposed = await decomposeImage({
+        backend,
+        layers: layerSpecs,
+        references,
+        aspectRatio: args.aspectRatio ?? layerSpecs[0]?.aspectRatio,
+        imageSize: args.imageSize,
+        thinkingLevel: args.thinkingLevel,
+        intro: typeof args.prompt === 'string' ? args.prompt : undefined,
+        timeoutMs: config.exportTimeoutMs,
+      })
+      if (decomposed.ok !== true) {
+        return {
+          applied: false,
+          status: decomposed.status || 502,
+          summary: `Layer decomposition failed (${decomposed.error ?? 'unknown error'}). Canvas "${canvas}" was not changed.`,
+          placed: [],
+          failed: [{
+            index: 0,
+            prompt: typeof args.prompt === 'string' ? args.prompt : '',
+            error: decomposed.error ?? 'decomposition failed',
+            status: decomposed.status ?? 0,
+          }],
+        }
+      }
+      // The response is in z order: layer 0 is the opaque plate. Extra images
+      // beyond the described layers keep their arrival order and get an id.
+      const specs = layerSpecs.length > 0 ? layerSpecs : []
+      const width = Math.max(specs.length, decomposed.images.length)
+      batchOutcomes = decomposed.images.map((image, index) => {
+        const spec = specs[index] ?? {
+          prompt: buildLayerFallbackPrompt(index),
+          description: buildLayerFallbackPrompt(index),
+          label: `Layer ${index + 1}`,
+          layerId: `L${index + 1}`,
+          role: index === 0 ? 'background' : 'layer',
+          z: index + 1,
+          transparent: index > 0,
+        }
+        return {
+          index,
+          item: spec,
+          ok: true,
+          bytes: image.bytes,
+          mimeType: image.mimeType,
+          provider: backend.provider,
+          model: decomposed.model ?? backend.model,
+        }
+      }).slice(0, width)
+    } else {
+      batchOutcomes = await generateImagesBatch({
+        backend,
+        items: preparedItems,
+        references,
+        concurrency: args.concurrency ?? resolvedBackend.concurrency,
+      })
+    }
 
     const generatedFiles = []
     const generatedSizes = []
@@ -2588,7 +3064,7 @@ export async function apply(ctx, config) {
       })
       generatedSizes.push(dims)
       const provenance = {
-        prompt: item.prompt,
+        prompt: item.prompt ?? item.description,
         backend: outcome.provider ?? backend.provider,
         model: outcome.model ?? backend.model,
         ...(item.layerId ? { layerId: item.layerId } : {}),
@@ -2649,7 +3125,8 @@ export async function apply(ctx, config) {
           id: item.layerId || `L${idx + 1}`,
           name: item.label || item.layerId || `Layer ${idx + 1}`,
           role: item.role ?? (idx === 0 ? 'background' : 'layer'),
-          z: typeof item.z === 'number' ? item.z : (preparedItems.length - idx),
+          // 1 = the background plate, matching the order the layers were laid out in.
+          z: typeof item.z === 'number' ? item.z : idx + 1,
           transparent: item.transparent ?? (idx > 0),
           prompt: item.prompt,
         })),
@@ -2660,11 +3137,18 @@ export async function apply(ctx, config) {
 
     const doc = await readDocument(target.file)
     const live = (doc.scene?.elements ?? []).filter(element => element?.isDeleted !== true)
-    const planned = planImagePlacements(live, generatedFiles, generatedSizes, metadataList, {
-      layout: placementLayout,
+    // A generated image belongs next to the image it was derived from, so the
+    // reference element doubles as the placement target when none was named.
+    const placementTarget = resolvePlacementAnchor({
       anchor: args.anchor,
       targetId: args.targetId,
       targetIds: args.targetIds,
+      reference: args.reference,
+    })
+    const planned = planImagePlacements(live, generatedFiles, generatedSizes, metadataList, {
+      layout: placementLayout,
+      anchor: placementTarget.anchor,
+      targetIds: placementTarget.targetIds,
       x: args.x,
       y: args.y,
       height: args.height,
@@ -2695,9 +3179,29 @@ export async function apply(ctx, config) {
       failed: 'The open Excalidraw panel refused the image placement',
       queued: `Generated ${placedSummary.length} image(s) and queued placement for canvas "${canvas}".`,
     })
+    // A refused placement is usually a payload problem, and the bytes are often
+    // already on disk: say so instead of leaving the caller with a bare "null".
+    const payloadMb = generatedFiles.reduce((sum, file) => sum + (file.dataURL?.length ?? 0), 0) / (1024 * 1024)
+    let summary = desc.summary
+    let canvasMb = 0
+    try {
+      canvasMb = Math.round(statSync(target.file).size / (1024 * 1024))
+    } catch {
+      canvasMb = 0
+    }
+    if (desc.applied !== true && canvasMb > 0 && canvasMb * 1024 * 1024 > MAX_BODY_BYTES * 0.8) {
+      summary += ` The Canvas document is already ${canvasMb} MB, which is close to the ${Math.round(MAX_BODY_BYTES / (1024 * 1024))} MB save limit —`
+        + ' the panel cannot post the scene back, so the image was generated but not saved. Compact the canvas'
+        + ' (delete stale layers/frames) and retry.'
+    } else if (desc.applied !== true && exportedDirPath) {
+      summary += ` The ${payloadMb.toFixed(1)} MB payload was refused, but the layers are on disk at ${args.exportDir}:`
+        + ' place them with excalidraw_add_images, or re-run with a smaller "imageSize".'
+    } else if (desc.applied === true && payloadMb > 24) {
+      summary += ` The ${payloadMb.toFixed(1)} MB payload is large; a smaller "imageSize" keeps the Canvas document light.`
+    }
     return {
       applied: desc.applied,
-      summary: desc.summary,
+      summary,
       placed: placedWithIds,
       failed: failedSummary,
     }
@@ -2721,7 +3225,11 @@ export async function apply(ctx, config) {
       + 'OpenAI-compatible / Phalanx gateway, or local CLI) and place them directly onto an Excalidraw Canvas '
       + 'with Image Provenance in customData. Supports single text-to-image, reference-based editing '
       + '(from active "selection", an existing Canvas elementId, a workspace file, or a DSH attachment), '
-      + 'and placement modes including row, grid, frames (Layer Frames + composite), stack, beside, replace, or explicit x/y.',
+      + 'and placement modes including row, grid, frames (Layer Frames + composite), stack, beside, replace, or explicit x/y. '
+      + 'For depth layers, pick the mode by what must survive: mode="segment" cuts each listed object out of the '
+      + 'reference at its ORIGINAL canvas position and scale (the reliable choice for photos), while mode="decompose" '
+      + 'splits the whole image into 3-6 registered full-canvas layers in one request (good for separable product/poster '
+      + 'scenes, but it re-imagines the foreground and can move it). Never generate the layers one call at a time.',
     parameters: {
       name: { type: 'string', required: true, description: 'Target Canvas name (created automatically if absent).' },
       prompt: { type: 'string', description: 'Prompt for a single image generation or edit.' },
@@ -2732,7 +3240,8 @@ export async function apply(ctx, config) {
           type: 'object',
           additionalProperties: false,
           properties: {
-            prompt: { type: 'string', required: true },
+            prompt: { type: 'string', description: 'Shot description. Required for single generation; for mode="decompose" the layer description may go here or in "description".' },
+            description: { type: 'string', description: 'decompose only: what this layer holds, phrased as a noun phrase ("the seated woman ... on a transparent background").' },
             label: { type: 'string' },
             layerId: { type: 'string' },
             role: { type: 'string' },
@@ -2753,6 +3262,21 @@ export async function apply(ctx, config) {
         description: 'Optional reference image(s) for editing: "selection", { elementId }, { path }, { attachmentId }, or an array.',
       },
       profile: { type: 'string', description: 'Optional named Image Backend profile override.' },
+      mode: {
+        type: 'string',
+        enum: ['single', 'decompose', 'segment'],
+        description: 'single (default) generates each item on its own. decompose uses Gemini Nano Banana 3 layer decomposition: ONE request returns 3-6 full-canvas layers (index 0 the opaque plate). segment cuts each item out of the reference at its ORIGINAL canvas position and scale with native alpha — use it for foreground objects that must stack back onto the plate exactly, because decomposition re-imagines each layer and can move it.',
+      },
+      thinkingLevel: {
+        type: 'string',
+        enum: ['minimal', 'low', 'medium', 'high'],
+        description: 'decompose only: reasoning budget. "high" plans dense layouts and complex occlusions; default "high".',
+      },
+      imageSize: {
+        type: 'string',
+        enum: ['1K', '2K', '4K'],
+        description: 'decompose only: output resolution tier (default is the model default; 2K is the documented sweet spot).',
+      },
       aspectRatio: { type: 'string', description: 'Aspect ratio such as "1:1", "16:9", "9:16", "4:3", "3:4".' },
       transparent: { type: 'boolean', description: 'Request a native RGBA transparent background.' },
       size: { type: 'string', description: 'Optional explicit pixel dimensions (e.g. "1024x1024").' },
@@ -2836,7 +3360,7 @@ export async function apply(ctx, config) {
         failed: (res.failed ?? []).map(f => ({
           index: f.index,
           ...(f.layerId ? { layerId: f.layerId } : {}),
-          prompt: f.prompt,
+          prompt: typeof f.prompt === 'string' ? f.prompt : '',
           error: f.error,
           status: f.status ?? 0,
         })),
@@ -2909,8 +3433,9 @@ export async function apply(ctx, config) {
       }
 
       // Background fallback: render directly via headless Chrome using bundled client + fonts.
+      const hydratedDocScene = await hydrateSceneFiles(document.scene, dirname(identity.file), { mode: 'inline' })
       const rendered = await exportSceneHeadless({
-        scene: document.scene,
+        scene: hydratedDocScene,
         format,
         scale,
         packageDir: PACKAGE_DIR,
@@ -2922,7 +3447,7 @@ export async function apply(ctx, config) {
         const outFile = join(outDir, `${stem}.${assetFormat}`)
         let bytes = rendered.bytes
         if (embedScene) {
-          const sceneJson = JSON.stringify(document.scene)
+          const sceneJson = JSON.stringify(hydratedDocScene)
           bytes = format === 'png'
             ? embedPngScene(bytes, sceneJson)
             : Buffer.from(embedSvgScene(bytes.toString('utf8'), sceneJson), 'utf8')

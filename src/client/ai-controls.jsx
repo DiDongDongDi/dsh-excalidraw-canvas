@@ -477,6 +477,217 @@ export function ImageSettingsModal(props) {
   )
 }
 
+/** Format a byte count for human display in Plugin Settings. */
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`
+}
+
+/** Storage mode, non-destructive display compression, and GC maintenance card inside DSH Plugin Settings. */
+function StorageSettingsCard(props) {
+  const { t } = props
+  const [storageMode, setStorageMode] = useState('sidecar')
+  const [imageCompression, setImageCompression] = useState('lossless')
+  const [maxImageDimension, setMaxImageDimension] = useState(0)
+  const [stats, setStats] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState(null)
+
+  const refreshStats = useCallback(async () => {
+    try {
+      const next = await canvasApi.storageStats()
+      setStats(next)
+    } catch {
+      // Best-effort metrics display.
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void canvasApi.storageConfig().then(cfg => {
+      if (cancelled || !cfg) return
+      setStorageMode(cfg.storageMode || 'sidecar')
+      setImageCompression(cfg.imageCompression || 'lossless')
+      setMaxImageDimension(Number(cfg.maxImageDimension ?? 0))
+    }).catch(() => {})
+    void refreshStats()
+    return () => { cancelled = true }
+  }, [refreshStats])
+
+  const updateStoragePref = useCallback(async (patch) => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const next = await canvasApi.saveStorageConfig(patch)
+      setStorageMode(next.storageMode)
+      setImageCompression(next.imageCompression)
+      setMaxImageDimension(Number(next.maxImageDimension ?? 0))
+      setNotice({ ok: true, text: t('settings.storageSaved') })
+    } catch (error) {
+      setNotice({ ok: false, text: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [t])
+
+  const runGc = useCallback(async () => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const res = await canvasApi.storageGc({ force: true })
+      await refreshStats()
+      if (res.aborted) {
+        setNotice({ ok: false, text: res.reason || t('settings.storageGcAborted') })
+      } else {
+        setNotice({
+          ok: true,
+          text: t('settings.storageGcDone')
+            .replace('{removed}', String((res.removedAssets ?? 0) + (res.prunedInlineFiles ?? 0)))
+            .replace('{freed}', formatBytes(res.freedBytes ?? 0)),
+        })
+      }
+    } catch (error) {
+      setNotice({ ok: false, text: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [refreshStats, t])
+
+  const runMigrate = useCallback(async () => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const res = await canvasApi.storageMigrate({ storageMode, imageCompression, maxImageDimension, pruneDeleted: true })
+      await refreshStats()
+      setNotice({
+        ok: true,
+        text: t('settings.storageMigrateDone')
+          .replace('{count}', String(res.migrated ?? 0))
+          .replace('{before}', formatBytes(res.beforeBytes ?? 0))
+          .replace('{after}', formatBytes(res.afterBytes ?? 0)),
+      })
+    } catch (error) {
+      setNotice({ ok: false, text: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }, [imageCompression, maxImageDimension, refreshStats, storageMode, t])
+
+  return (
+    <section className="dxc-settings-card">
+      <div className="dxc-settings-section-head">
+        <strong>{t('settings.storageTitle')}</strong>
+        <span>{t('settings.storageHint')}</span>
+      </div>
+
+      <div className="dxc-settings-row">
+        <span className="dxc-settings-label">{t('settings.storageMode')}</span>
+        <div className="dxc-segmented" role="radiogroup" aria-label={t('settings.storageMode')}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={storageMode === 'sidecar'}
+            disabled={busy}
+            className={`dxc-segmented-btn ${storageMode === 'sidecar' ? 'dxc-segmented-btn--active' : ''}`}
+            onClick={() => void updateStoragePref({ storageMode: 'sidecar' })}
+          >
+            {t('settings.modeSidecar')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={storageMode === 'inline'}
+            disabled={busy}
+            className={`dxc-segmented-btn ${storageMode === 'inline' ? 'dxc-segmented-btn--active' : ''}`}
+            onClick={() => void updateStoragePref({ storageMode: 'inline' })}
+          >
+            {t('settings.modeInline')}
+          </button>
+        </div>
+      </div>
+
+      <div className="dxc-settings-row">
+        <span className="dxc-settings-label">{t('settings.compression')}</span>
+        <div className="dxc-segmented" role="radiogroup" aria-label={t('settings.compression')}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={imageCompression === 'lossless'}
+            disabled={busy}
+            className={`dxc-segmented-btn ${imageCompression === 'lossless' ? 'dxc-segmented-btn--active' : ''}`}
+            onClick={() => void updateStoragePref({ imageCompression: 'lossless' })}
+          >
+            {t('settings.compressLossless')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={imageCompression === 'webp'}
+            disabled={busy}
+            className={`dxc-segmented-btn ${imageCompression === 'webp' ? 'dxc-segmented-btn--active' : ''}`}
+            onClick={() => void updateStoragePref({ imageCompression: 'webp' })}
+          >
+            {t('settings.compressWebp')}
+          </button>
+        </div>
+      </div>
+
+      {imageCompression === 'webp' && (
+        <div className="dxc-settings-row">
+          <span className="dxc-settings-label">{t('settings.maxDimension')}</span>
+          <div className="dxc-segmented" role="radiogroup" aria-label={t('settings.maxDimension')}>
+            {[0, 2048, 1600].map(dim => (
+              <button
+                key={dim}
+                type="button"
+                role="radio"
+                aria-checked={maxImageDimension === dim}
+                disabled={busy}
+                className={`dxc-segmented-btn ${maxImageDimension === dim ? 'dxc-segmented-btn--active' : ''}`}
+                onClick={() => void updateStoragePref({ maxImageDimension: dim })}
+              >
+                {dim === 0 ? t('settings.dimOriginal') : `${dim}px`}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="dxc-settings-probe">
+        {t('settings.compressionNote')}
+      </div>
+
+      {stats !== null && (
+        <div className="dxc-settings-stats">
+          {t('settings.storageStats')
+            .replace('{canvases}', String(stats.canvasCount ?? 0))
+            .replace('{docSize}', formatBytes(stats.totalDocumentBytes ?? 0))
+            .replace('{assets}', String(stats.sidecarAssetCount ?? 0))
+            .replace('{assetSize}', formatBytes(stats.sidecarBytes ?? 0))
+            .replace('{orphans}', String(stats.orphanAssetCount ?? 0))}
+        </div>
+      )}
+
+      {notice !== null && (
+        <div className={`dxc-settings-probe ${notice.ok ? 'dxc-status-saved' : 'dxc-status-error'}`}>
+          {notice.text}
+        </div>
+      )}
+
+      <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="dxc-button" disabled={busy} onClick={() => void runGc()}>
+          {t('settings.storageGc')}
+        </button>
+        <button type="button" className="dxc-button dxc-primary" disabled={busy} onClick={() => void runMigrate()}>
+          {t('settings.storageMigrate')}
+        </button>
+      </div>
+    </section>
+  )
+}
+
 /** Official DSH Plugin Settings page rendered inside `plugins.bundle.config` (`dsh-excalidraw-canvas`). */
 export function PluginSettingsPage(props) {
   const { t, view } = props
@@ -524,6 +735,8 @@ export function PluginSettingsPage(props) {
           </div>
         </div>
       </section>
+
+      <StorageSettingsCard t={t} />
 
       <section className="dxc-settings-card">
         <div className="dxc-settings-section-head">

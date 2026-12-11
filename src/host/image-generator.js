@@ -296,6 +296,259 @@ async function generateWithCommand({ backend, item, references, timeoutMs }) {
   }
 }
 
+/** Interactions API revision that carries native layer decomposition. */
+export const INTERACTIONS_REVISION = '2026-05-20'
+
+/** Model that supports 3-to-6-layer decomposition in one request. */
+export const DECOMPOSE_MODEL = 'gemini-nano-banana-3'
+
+/** Minimum and maximum layers one decomposition request may ask for. */
+export const DECOMPOSE_MIN_LAYERS = 3
+export const DECOMPOSE_MAX_LAYERS = 6
+
+/**
+ * Build the official layer-decomposition instruction.
+ *
+ * The wording follows the model's own reference prompt: it names the exact
+ * failure the per-layer path produced — layers re-centred and enlarged — and
+ * pins every element to "EXACT original pixel coordinates and scale". Layer 0
+ * is always the inpainted opaque plate, so the remaining descriptions start at
+ * (2).
+ * @param options - `{ layers }`, one `{ label?, description?, prompt? }` per layer.
+ * @returns the instruction text.
+ */
+export function buildDecomposePrompt({ layers, intro = '' } = {}) {
+  const list = Array.isArray(layers) ? layers : []
+  const entries = list.map((layer, index) => {
+    const detail = String(layer?.description ?? layer?.prompt ?? layer?.label ?? '').trim()
+    const fallback = index === 0 ? 'the clean, fully inpainted background with every foreground subject removed' : `foreground element ${index}`
+    return `(${index + 1}) ${detail || fallback}`
+  })
+  const subject = entries.length === 1
+    ? entries[0]
+    : `${entries.slice(0, -1).join(', ')} and ${entries[entries.length - 1]}`
+  const head = intro.trim() !== ''
+    ? intro.trim()
+    : `Decompose this image into ${list.length} separate full-canvas registered layers`
+  return `${head}, keeping every element at its EXACT original pixel coordinates and scale `
+    + '(do not re-center, enlarge, or crop any layer), each layer registered to the same full canvas: '
+    + `${subject}. `
+    + 'Layer 1 is the opaque inpainted background; every other layer is isolated on a transparent RGBA canvas '
+    + 'and contains only its own pixels, with partial alpha preserved for glass, foliage and soft contact shadows.'
+}
+
+/**
+ * Collect every image part of an Interactions response, in z order.
+ * @param payload - the parsed Interactions response.
+ * @returns `{ bytes, mimeType }[]`, layer 0 first.
+ */
+export function imagesFromInteraction(payload) {
+  const images = []
+  for (const step of payload?.steps ?? []) {
+    if (step?.type !== 'model_output') continue
+    for (const part of step?.content ?? []) {
+      if (part?.type !== 'image') continue
+      if (typeof part?.data !== 'string' || part.data === '') continue
+      const bytes = Buffer.from(part.data, 'base64')
+      const mimeType = part.mime_type ?? part.mimeType ?? sniffRasterMime(bytes) ?? 'image/png'
+      images.push({ bytes, mimeType })
+    }
+  }
+  return images
+}
+
+/**
+ * Build the Interactions API request body for one decomposition call.
+ * @param options - `{ aspectRatio?, imageSize?, thinkingLevel? }`.
+ * @returns the request body.
+ */
+export function buildDecomposeRequest({ aspectRatio, imageSize, thinkingLevel } = {}) {
+  return {
+    generation_config: { thinking_level: thinkingLevel ?? 'high' },
+    response_format: {
+      type: 'image',
+      mime_type: 'image/png',
+      ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
+      ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
+    },
+  }
+}
+
+/**
+ * Split one reference image into 3-6 registered layers in a single request.
+ *
+ * This is the model's own layer-decomposition path (`v1beta/interactions`, one
+ * request, N images back). Generating each layer separately instead makes every
+ * call re-imagine the composition, which is what produced oversized subjects.
+ * @param options - `{ backend, layers, references, aspectRatio?, imageSize?, thinkingLevel?, timeoutMs? }`.
+ * @returns either `{ ok: true, images }` or a failure shaped like the batch results.
+ */
+export async function decomposeImage({ backend, layers, references = [], aspectRatio, imageSize, thinkingLevel, intro, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  if (backend.provider !== 'gemini') {
+    return {
+      ok: false,
+      status: 400,
+      rateLimited: false,
+      error: `Layer decomposition needs a Gemini Nano Banana 3 Image Backend; the active one is "${backend.provider}".`,
+    }
+  }
+  const list = Array.isArray(layers) ? layers : []
+  if (list.length < DECOMPOSE_MIN_LAYERS || list.length > DECOMPOSE_MAX_LAYERS) {
+    return {
+      ok: false,
+      status: 400,
+      rateLimited: false,
+      error: `Layer decomposition takes ${DECOMPOSE_MIN_LAYERS}-${DECOMPOSE_MAX_LAYERS} layers; ${list.length} were described.`,
+    }
+  }
+  if (references.length === 0) {
+    return { ok: false, status: 400, rateLimited: false, error: 'Layer decomposition needs a reference image to decompose.' }
+  }
+
+  const base = backend.baseUrl.replace(/\/+$/, '')
+  const url = `${base}/interactions`
+  const input = []
+  for (const reference of references) {
+    input.push({ type: 'image', mime_type: reference.mimeType || 'image/png', data: Buffer.from(reference.bytes).toString('base64') })
+  }
+  input.push({ type: 'text', text: buildDecomposePrompt({ layers: list, intro }) })
+
+  // The documented guidance is a client timeout of 300 s or more: a dense
+  // decomposition takes minutes. Callers pass their export timeout, which is
+  // usually shorter, so take the larger of the two.
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 300_000) : 300_000
+  let res
+  try {
+    res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': backend.apiKey,
+        'Api-Revision': INTERACTIONS_REVISION,
+      },
+      body: JSON.stringify({
+        model: DECOMPOSE_MODEL,
+        input,
+        ...buildDecomposeRequest({ aspectRatio, imageSize, thinkingLevel }),
+      }),
+    }, budget)
+  } catch (error) {
+    return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
+  }
+
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300)
+    return {
+      ok: false,
+      status: res.status,
+      rateLimited: isRateLimitStatus(res.status),
+      error: `Gemini Interactions HTTP ${res.status}${detail ? `: ${detail}` : ''}`,
+    }
+  }
+
+  const payload = await res.json()
+  const images = imagesFromInteraction(payload)
+  if (images.length === 0) {
+    return { ok: false, status: 200, rateLimited: false, error: 'The decomposition response contained no image layers.' }
+  }
+  return { ok: true, images, model: DECOMPOSE_MODEL }
+}
+
+/**
+ * Build the official object-segmentation instruction.
+ *
+ * Segmentation keeps the source pixels (and therefore the source position,
+ * scale and lighting), which layer decomposition does not: decomposition
+ * re-imagines each foreground layer, and on a real photo that re-imagined table
+ * came back rotated and enlarged. Use this mode when the cutout must stack back
+ * onto the plate exactly.
+ * @param options - `{ description }`, what to cut out.
+ * @returns the instruction text.
+ */
+export function buildSegmentPrompt({ description } = {}) {
+  const subject = String(description ?? '').trim()
+  return `Segment and extract only ${subject === '' ? 'the requested subject' : subject} onto a transparent background. `
+    + 'Keep the object at its original canvas position, scale, lighting, and edge detail. '
+    + 'Remove every other object, the cast shadows of the removed objects, and the background.'
+}
+
+/**
+ * Build the Interactions API request body for one segmentation call.
+ * @param options - `{ aspectRatio?, imageSize? }`.
+ * @returns the request body.
+ */
+export function buildSegmentRequest({ aspectRatio, imageSize } = {}) {
+  return {
+    generation_config: { thinking_level: 'high' },
+    response_format: {
+      type: 'image',
+      // A cutout with alpha needs "transparent"; combining it with image/jpeg is a 400.
+      background: 'transparent',
+      mime_type: 'image/png',
+      ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
+      ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
+    },
+  }
+}
+
+/**
+ * Cut one object out of a reference image at its original canvas position.
+ * @param options - `{ backend, description, references, aspectRatio?, imageSize?, timeoutMs? }`.
+ * @returns either `{ ok: true, bytes, mimeType }` or a failure shaped like the batch results.
+ */
+export async function segmentImage({ backend, description, references = [], aspectRatio, imageSize, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  if (backend.provider !== 'gemini') {
+    return {
+      ok: false,
+      status: 400,
+      rateLimited: false,
+      error: `Object segmentation needs a Gemini Nano Banana 3 Image Backend; the active one is "${backend.provider}".`,
+    }
+  }
+  if (references.length === 0) {
+    return { ok: false, status: 400, rateLimited: false, error: 'Object segmentation needs a reference image to cut from.' }
+  }
+  const input = []
+  for (const reference of references) {
+    input.push({ type: 'image', mime_type: reference.mimeType || 'image/png', data: Buffer.from(reference.bytes).toString('base64') })
+  }
+  input.push({ type: 'text', text: buildSegmentPrompt({ description }) })
+
+  const base = backend.baseUrl.replace(/\/+$/, '')
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 120_000) : 120_000
+  let res
+  try {
+    res = await fetchWithTimeout(`${base}/interactions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': backend.apiKey,
+        'Api-Revision': INTERACTIONS_REVISION,
+      },
+      body: JSON.stringify({ model: DECOMPOSE_MODEL, input, ...buildSegmentRequest({ aspectRatio, imageSize }) }),
+    }, budget)
+  } catch (error) {
+    return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
+  }
+
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300)
+    return {
+      ok: false,
+      status: res.status,
+      rateLimited: isRateLimitStatus(res.status),
+      error: `Gemini Interactions HTTP ${res.status}${detail ? `: ${detail}` : ''}`,
+    }
+  }
+
+  const payload = await res.json()
+  const images = imagesFromInteraction(payload)
+  if (images.length === 0) {
+    return { ok: false, status: 200, rateLimited: false, error: 'The segmentation response contained no image.' }
+  }
+  return { ok: true, bytes: images[0].bytes, mimeType: images[0].mimeType, provider: backend.provider, model: DECOMPOSE_MODEL }
+}
+
 /**
  * Generate or edit one raster image using the resolved Image Backend.
  * @param options - `{ backend, item, references?, timeoutMs? }`.

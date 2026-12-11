@@ -100,24 +100,33 @@ export const canvasApi = {
    * @param name - canvas name.
    * @param session - session whose workspace holds the canvas.
    */
-  scene: (target, session) => get(`/scene${withSession(targetQuery(target), session)}`),
+  scene: (target, session, options = {}) => {
+    const extra = [
+      targetQuery(target),
+      options.hydrate === true ? 'hydrate=1' : '',
+      options.preferOriginal === true ? 'preferOriginal=1' : '',
+    ].filter(Boolean).join('&')
+    return get(`/scene${withSession(extra, session)}`)
+  },
   /**
    * Store a scene (and optionally a freshly rendered PNG/SVG image when saving
    * an `.excalidraw.png` or `.excalidraw.svg` document).
    * @param target - `{ name }` or `{ path }`.
-   * @param scene - Excalidraw scene envelope.
+   * @param scene - Excalidraw scene envelope (may contain only delta `files` when `knownFileIds` is passed).
    * @param baseRev - the revision this save is based on.
    * @param session - session whose workspace holds the canvas.
    * @param create - true when creating a brand-new canvas.
    * @param image - optional base64-encoded rendered PNG or SVG.
+   * @param knownFileIds - optional array of already-synced fileIds for delta save.
    */
-  save: (target, scene, baseRev, session, create = false, image = undefined) => post('/save', {
+  save: (target, scene, baseRev, session, create = false, image = undefined, knownFileIds = undefined) => post('/save', {
     ...targetBody(target),
     scene,
     baseRev,
     session,
     create,
     ...(typeof image === 'string' && image !== '' ? { image } : {}),
+    ...(Array.isArray(knownFileIds) ? { knownFileIds } : {}),
   }),
   /**
    * Operations queued for a canvas.
@@ -160,4 +169,14 @@ export const canvasApi = {
   testImageConfig: (body = {}) => post('/image-config/test', body),
   /** Generate or edit raster image(s) via the active Image Backend and place onto the Canvas. */
   generateImage: (body) => post('/generate', body),
+  /** Read canvas storage & asset compression preferences. */
+  storageConfig: () => get('/storage-config'),
+  /** Update canvas storage & asset compression preferences. */
+  saveStorageConfig: (patch) => post('/storage-config', patch),
+  /** Read workspace canvas storage usage & reclaimable orphan stats. */
+  storageStats: (session) => get(`/storage/stats${withSession('', session)}`),
+  /** Sweep unreferenced `.excalidraw-assets/` binaries and stale deleted inline files. */
+  storageGc: (body = {}) => post('/storage/gc', body),
+  /** Migrate existing `.excalidraw` canvases to the selected storage/compression policy. */
+  storageMigrate: (body = {}) => post('/storage/migrate', body),
 }

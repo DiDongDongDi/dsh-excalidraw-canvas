@@ -1,7 +1,7 @@
 ---
 name: excalidraw-design
-description: Design posters, illustrations, visual assets, sketch-to-image redraws, multi-layer RGBA depth compositions, and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas with the excalidraw_* tools.
-whenToUse: The user asks to design or create a poster, banner, promo visual, illustration, moodboard, sketch redraw, or multi-layer RGBA decomposition on the Excalidraw canvas; or asks to draw, sketch, diagram, or update a flow, architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid diagram in the Excalidraw canvas panel.
+description: Design posters, illustrations, visual assets, sketch-to-image redraws, multi-layer RGBA depth compositions (segmentation, decomposition, matting), and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas with the excalidraw_* tools.
+whenToUse: The user asks to design or create a poster, banner, promo visual, illustration, moodboard, or sketch redraw; to split an image into layers, 分层, 拆层, 抠图, 抠出主体, make a parallax/depth stack, segment a subject, or fix a layer stack that does not line up; or to draw, sketch, diagram, or update a flow, architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid diagram in the Excalidraw canvas panel.
 user-invocable: true
 ---
 
@@ -56,16 +56,63 @@ When the user asks for a poster, campaign visual, illustration, or creative artw
 - Call `excalidraw_view_selection` first to see what the user drew, annotated, or selected (returns a PNG snapshot + element/provenance metadata; when the panel is closed, pass explicit `elementIds` or `frameId`).
 - Call `excalidraw_generate_image` with `reference: "selection"` (or `{ elementId }` for a single image element, `{ path }`, or `{ attachmentId }`), and set `anchor: "right"` / `"beside"` (to compare side by side) or `anchor: "replace"` (to swap in place).
 
-### 3. Multi-layer RGBA depth decomposition (`placement: "frames"`)
+### 3. Splitting an image into layers (`mode` decides whether the stack fits)
 
-When asked to split an image into layers (or triggered from the canvas **Split Layers** action):
+Three modes exist, and picking the wrong one is the single most common way this task fails. Read the table before calling.
 
-1. **Inspect the source image first** (`excalidraw_view_selection` or attached image) and **dynamically choose 3 to 6 physical depth planes** based on actual scene depth (never hardcode 5):
-   - `L1`: opaque inpainted background plate (`transparent: false`, complete background behind removed foreground objects).
-   - `L2..LN`: native 4-channel RGBA transparent PNGs (`transparent: true`) ordered strictly far-to-near (e.g. distant architecture/trees → midground subjects → foreground hero/props).
-2. **Never ask for green screen (`#00FF00`) or solid-color fallback**: request strictly a 100% true transparent alpha PNG with exact pixel-locked alignment (no crop, zoom, pan, or shift relative to the source composition).
-3. Call `excalidraw_generate_image` with `items`, `reference: { elementId }` (or `"selection"`), `placement: "frames"`, `includeOriginal: true`, `includeComposite: true`, and optional `exportDir` (writes `layers/L1..LN.png` + `prompts.json` compatible with `banana3-25d-parallax`).
-4. Concurrency is capped at **3** by default and **fails fast on HTTP 429/503**: never retry in a blind loop — preserve the partial Layer Frames that already landed and resume only the reported failed/skipped layers.
+| `mode` | What the model does | Use it when | Failure if misused |
+|---|---|---|---|
+| `single` (default) | one image per call, re-imagined | posters, illustrations, edits, **the opaque background plate** | layers generated this way each re-compose, so they never stack back |
+| `decompose` | **one** request, 3–6 full-canvas layers, plate + transparent foregrounds | the scene has clean, separable objects (product shots, posters, illustrations) and you want the model to *invent* what is occluded | foreground layers come back moved/rescaled: measured on a cafe photo the table was rotated and 1.45x too tall, so the composite no longer matched the source |
+| `segment` | **extracts the original pixels** of one object per call, at its original canvas position | any real photo where the stack must line up exactly — people, foliage, glass, furniture | — (this is the reliable one for foreground objects) |
+
+**The verified recipe for a faithful depth stack:**
+
+1. **Plate first, one call:** `mode: "single"` (or omit `mode`), `reference: { elementId }`, `transparent: false`, and a prompt that asks for the same scene with every foreground subject removed and the occluded areas inpainted. Everything else is stacked on top of this, so it must be opaque and full-canvas.
+2. **Then one `segment` call per foreground object**, far to near:
+   ```jsonc
+   {
+     "mode": "segment",
+     "reference": { "elementId": "image-abc123" },
+     "aspectRatio": "1:1",
+     "exportDir": "excalidraw/canvas-3-layers/segment",
+     "items": [
+       { "layerId": "L2", "role": "midground",  "description": "the large tree with its canopy and the lamp post behind the table" },
+       { "layerId": "L3", "role": "subject",    "description": "the seated woman in the linen shirt holding the iced coffee" },
+       { "layerId": "L4", "role": "foreground", "description": "the wooden table with the open book, the water glass and the small saucer" }
+     ]
+   }
+   ```
+   `description` is a noun phrase naming the object, not an instruction — the plugin wraps it in the model's own segmentation wording (`original canvas position, scale, lighting, and edge detail`), which is what keeps the cutout registered. Do not add `thinkingLevel`/`imageSize` for segmentation; it ignores them.
+3. **When `decompose` is the right call**, use it only if you need everything in one request and the scene is separable:
+   `mode: "decompose"`, `items` one entry per layer with index 0 the plate, `placement: "frames"`, `includeOriginal: true`, `includeComposite: true`, optional `exportDir`.
+   - It is **3–6 layers**; fewer is rejected, and the response arrives already in z order (layer 1 = the plate).
+   - `thinkingLevel` (`minimal`/`low`/`medium`/`high`, default `high`) and `imageSize` (`1K`/`2K`/`4K`) apply here only.
+   - The request must **not** set a transparent background: that would erase the plate. The plugin handles this.
+   - Pass the source `aspectRatio`; the docs are explicit that a mismatched ratio is a drift source.
+   - It is a minutes-long request and the Host budgets 300 s or more.
+4. **Never send one `decompose`-style request per layer** (`items` without a mode). That is exactly the pattern that produced oversized, re-centred subjects.
+5. **Keep the placed payload small.** 2K layers are ~9 MB each; four of them (about 36 MB embedded in the scene) make the open panel refuse the placement. The tool then reports the refused MB and where the files were exported — place those from disk with `excalidraw_add_images` (or re-run with the model default size) instead of regenerating. Reserve 2K/4K for `exportDir`.
+6. **429/503 handling:** the per-item paths cap concurrency at 3 and fail fast. Never retry in a blind loop; keep the layers that already landed and resume only the reported failures.
+
+**Verifying a stack instead of guessing.** "The layering looks wrong" is almost never a draw-order bug — check in this order:
+
+1. **Draw order** — a composite frame's children are painted in element-array order, so the last child wins. `excalidraw_read` shows the frame and its children; the top layer must be last.
+2. **Geometry** — measure the layer's own opaque extent instead of trusting the eye:
+   ```python
+   alpha = image.getchannel("A"); mask = alpha > 128
+   rows = mask.mean(axis=1) > 0.01; cols = mask.mean(axis=0) > 0.01
+   ```
+   On the cafe photo L4's table covered y 41–96% of the frame while the source table only occupied y 62–100%: the very thing that looks like "the table jumped in front of the person" was a 1.45x scale plus a 21% upward shift.
+3. **Alpha sanity** — a real cutout is mostly transparent (`0.0%` clear means it is still an opaque plate in disguise); a layer that is 100% opaque is not a cutout at all.
+4. **Only then** suspect the plugin: composite the layers yourself with the alpha channel (`Image.alpha_composite` in stack order) and compare against the reference. That comparison is the ground truth.
+
+**Prompt anti-patterns** (all of them were observed in a failed run):
+
+- `"只画 X"` — reads as "give me a standalone picture of X", so the model re-composes it. Ask for extraction of the original pixels instead.
+- `"保持原图的尺寸、位置、透视"` without anchors — there is nothing to obey; state positions as percentages of the frame if you must anchor, or use `segment` and get it for free.
+- Lists of `"不要包含 A、B、C"` — the docs recommend semantic *positive* descriptions ("a clean plate with the foreground removed") over negative ones.
+- Beauty words (`自然写实`, `透亮质感`, `浅景深对比`) — they invite a redraw rather than a cutout.
 
 ---
 

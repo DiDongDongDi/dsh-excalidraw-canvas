@@ -195,6 +195,45 @@ groups: [
 
 不支持的类型（如 `pie`、`journey`）会明确报错说明原因；无需打包 3.4 MiB 的 Mermaid 渲染器。
 
+## AI 生图与图层分解
+
+面板里的 AI 入口走可插拔 **Image Backend**（Gemini Nano Banana / OpenAI 兼容 / 本地 CLI），工具是 `excalidraw_generate_image`。
+
+**分层用 `mode: "decompose"`。** Gemini Nano Banana 3 支持在一次请求里把一张图拆成 3–6 张**已配准的全画幅图层**（第 1 张是不透明底图，其余是原生 RGBA）。逐层各发一次请求会让每次调用都重新构图——实测人物被放大到原图的约 3 倍，叠回去就对不上。`decompose` 会把官方要求的两句硬约束（`EXACT original pixel coordinates and scale`、`do not re-center, enlarge, or crop`）写进指令，并带 `thinking_level`（默认 `high`）与源图 `aspectRatio`。
+
+```jsonc
+{
+  "mode": "decompose",
+  "reference": { "elementId": "image-abe2669c" },
+  "placement": "frames",
+  "includeOriginal": true,
+  "includeComposite": true,
+  "items": [
+    { "layerId": "L1", "role": "background", "label": "背景板",
+      "description": "the clean, fully inpainted cafe facade and street with everyone removed" },
+    { "layerId": "L2", "role": "midground", "label": "树木与街景",
+      "description": "the tree, bicycles and potted plants on a transparent background" }
+  ]
+}
+```
+
+`items` 的第 1 项对应不透明底图，其余按远到近排；`thinkingLevel` 和 `imageSize`（`1K`/`2K`/`4K`）只在 `decompose` 下生效。分解属于多分钟级请求，宿主侧超时按官方建议取 300 秒以上。
+
+**前景物体要用 `mode: "segment"`，而不是 `decompose`。** 分解会重画每一层：实测一张咖啡馆照片里，桌子被画成旋转且高了约 1.45 倍，叠回去就对不上原图。分割（object segmentation）保留原像素，指令里带「original canvas position, scale, lighting, and edge detail」，所以能精确叠回底板，头发、树叶、玻璃边缘也更准。
+
+```jsonc
+{
+  "mode": "segment",
+  "reference": { "elementId": "image-abe2669c" },
+  "items": [
+    { "layerId": "L3", "role": "subject", "description": "the seated woman holding the iced coffee" },
+    { "layerId": "L4", "role": "foreground", "description": "the wooden table with the open book and the water glass" }
+  ]
+}
+```
+
+可靠的配方：`decompose` 只出底板，然后每个前景物体各调一次 `segment`。注意 2K 图层每张约 9 MB，4 张（约 36 MB）会让打开的面板拒收 placement——画布放置建议用默认尺寸，2K/4K 留给 `exportDir`。
+
 ## 已知限制
 
 - 面板关闭时的后台 `excalidraw_export`（导出 PNG/SVG）需要本机安装 Chrome/Chromium/Edge（或配置 `EXCALIDRAW_CHROME_PATH`）；其余全部画图、读取、编辑、Mermaid 转换与插图操作均为纯 Node.js 执行，无需浏览器。

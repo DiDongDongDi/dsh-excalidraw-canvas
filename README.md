@@ -217,6 +217,25 @@ Excalidraw scenes on the Host, supporting **8 major Mermaid diagram types**:
 Unsupported types (such as `pie` or `journey`) are refused by name with a clear
 error. No heavy Mermaid renderer is bundled (~3.4 MiB saved).
 
+## AI images and layer decomposition
+
+The panel's AI entry point runs through a pluggable **Image Backend** (Gemini Nano Banana, an OpenAI-compatible
+endpoint, or a local CLI), exposed as `excalidraw_generate_image`.
+
+**Split layers with `mode: "decompose"`.** Gemini Nano Banana 3 returns 3-6 *registered* full-canvas layers from
+one request (layer 1 is the opaque plate, the rest are native RGBA). One request per layer makes every call
+re-imagine the composition; measured on a real photo, the subject came back about three times too large and the
+layers no longer stacked back into the source. `decompose` sends the model's own two clauses
+(`EXACT original pixel coordinates and scale`, `do not re-center, enlarge, or crop`), plus `thinking_level`
+(default `high`) and the source `aspectRatio`. Decomposition takes minutes, so the Host budgets 300 s or more.
+
+**Use `mode: "segment"` for foreground objects, not `decompose`.** Decomposition re-imagines every layer: measured on a
+cafe photo, the table came back rotated and about 1.45x too tall, so the stack no longer reproduced the source.
+Object segmentation keeps the source pixels and carries "original canvas position, scale, lighting, and edge detail"
+in its instruction, so the cutouts stack back exactly — with finer foliage, hair and glass edges. Faithful recipe:
+`decompose` for the plate, then one `segment` call per foreground object. Layers at 2K are ~9 MB each, and four of
+them make the open panel refuse the placement; keep the model default size for the Canvas and 2K/4K for `exportDir`.
+
 ## Limits
 
 - Background `excalidraw_export` (when no browser panel is open) uses a local

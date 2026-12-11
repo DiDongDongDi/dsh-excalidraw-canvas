@@ -587,4 +587,12 @@ export const PANEL_CSS = `
   color: var(--dsw-alias-label-secondary);
   word-break: break-word;
 }
+.dxc-settings-stats {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
 `
