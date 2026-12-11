@@ -38,8 +38,10 @@ import {
   dehydrateSceneFiles,
   gcSidecarAssets,
   hydrateSceneFiles,
+  parseDataUrl,
   pruneOrphanFiles,
   readSidecarAsset,
+  resolveAssetFilePath,
   writeSidecarAsset,
 } from './src/host/asset-store.js'
 import { createHostDisplayCompressor } from './src/host/image-compress.js'
@@ -492,6 +494,7 @@ async function writeDocument(file, scene, expectedRev, renderedBytes = null, wri
     await rename(temporary, file)
     const info = await stat(file)
     canvasListCache.delete(file)
+    if (writeOpts && typeof writeOpts === 'object') writeOpts.writtenScene = preparedScene
     return `${Math.round(info.mtimeMs)}:${info.size}`
   })
 }
@@ -854,6 +857,91 @@ export async function apply(ctx, config) {
     },
   }), 'dsh-excalidraw-canvas: client heartbeat')
 
+  /** Cache immutable sidecar file dimensions/bytes keyed by absolute path. */
+  const sidecarFileInfoCache = new Map()
+
+  /** Extract pixel dimensions for raster images or SVG viewBox/width/height. */
+  const readImageDimensions = (raw, mimeType) => {
+    if (!raw || raw.length < 12) return undefined
+    const detected = mimeType || sniffImage(raw)
+    if (detected === 'image/svg+xml' || (!detected && raw.subarray(0, 256).toString('utf8').includes('<svg'))) {
+      const head = raw.subarray(0, 4096).toString('utf8')
+      const vb = /viewBox\s*=\s*["']\s*[-+]?[\d.]+\s+[-+]?[\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i.exec(head)
+      if (vb) {
+        const w = Math.round(Number(vb[1]))
+        const h = Math.round(Number(vb[2]))
+        if (w > 0 && h > 0) return { width: w, height: h }
+      }
+      const wMatch = /\bwidth\s*=\s*["']\s*([\d.]+)/i.exec(head)
+      const hMatch = /\bheight\s*=\s*["']\s*([\d.]+)/i.exec(head)
+      if (wMatch && hMatch) {
+        const w = Math.round(Number(wMatch[1]))
+        const h = Math.round(Number(hMatch[1]))
+        if (w > 0 && h > 0) return { width: w, height: h }
+      }
+      return undefined
+    }
+    try {
+      return imageSize(raw, detected)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Collect per-file source dimensions and exact disk locations for the Canvas Image Inspector. */
+  const collectFileMeta = async (scene, docFile) => {
+    const rawFiles = scene?.files && typeof scene.files === 'object' ? scene.files : {}
+    const canvasDir = dirname(docFile)
+    const out = {}
+    for (const [id, entry] of Object.entries(rawFiles)) {
+      if (!entry || typeof entry !== 'object') continue
+      const sourceRef = entry.originalAssetPath || entry.assetPath
+      if (typeof sourceRef === 'string' && sourceRef !== '') {
+        const resolved = resolveAssetFilePath(canvasDir, sourceRef)
+        if (resolved) {
+          let cached = sidecarFileInfoCache.get(resolved.fullPath)
+          if (!cached) {
+            const loaded = await readSidecarAsset(canvasDir, sourceRef)
+            if (loaded) {
+              const dims = readImageDimensions(loaded.buffer, loaded.mimeType)
+              cached = {
+                mimeType: loaded.mimeType,
+                width: dims?.width ?? null,
+                height: dims?.height ?? null,
+                byteLength: loaded.byteLength,
+              }
+              sidecarFileInfoCache.set(resolved.fullPath, cached)
+            }
+          }
+          out[id] = {
+            storage: 'sidecar',
+            diskPath: resolved.fullPath,
+            assetPath: resolved.assetPath,
+            mimeType: cached?.mimeType ?? entry.mimeType ?? null,
+            width: cached?.width ?? null,
+            height: cached?.height ?? null,
+            byteLength: cached?.byteLength ?? (typeof entry.byteLength === 'number' ? entry.byteLength : null),
+          }
+          continue
+        }
+      }
+      if (typeof entry.dataURL === 'string' && entry.dataURL !== '') {
+        const parsed = parseDataUrl(entry.dataURL)
+        const dims = parsed ? readImageDimensions(parsed.buffer, parsed.mimeType || entry.mimeType) : undefined
+        out[id] = {
+          storage: 'inline',
+          diskPath: docFile,
+          assetPath: null,
+          mimeType: parsed?.mimeType || entry.mimeType || null,
+          width: dims?.width ?? null,
+          height: dims?.height ?? null,
+          byteLength: parsed?.buffer.length ?? null,
+        }
+      }
+    }
+    return out
+  }
+
   /** Build a document-relative binary asset URL for one sidecar asset filename. */
   const assetUrlFor = (identity, filename) => {
     const params = new URLSearchParams({ ref: filename })
@@ -874,6 +962,7 @@ export async function apply(ctx, config) {
         const preferOriginal = url.searchParams.get('preferOriginal') === '1'
         const document = await readDocument(identity.file, { hydrate: hydrateInline, preferOriginal })
         let sceneOut = document.scene
+        const fileMeta = document.scene ? await collectFileMeta(document.scene, identity.file) : {}
         if (!hydrateInline && sceneOut) {
           sceneOut = await hydrateSceneFiles(sceneOut, dirname(identity.file), {
             mode: 'urls',
@@ -883,12 +972,14 @@ export async function apply(ctx, config) {
         sendJson(response, 200, {
           name: canvas,
           path: identity.path ?? null,
+          documentFile: identity.file,
           session: identity.session ?? null,
           format: document.format ?? identity.format,
           exists: document.exists,
           rev: document.rev,
           updatedAt: document.updatedAt,
           scene: sceneOut,
+          fileMeta,
           ops: (queues.get(identity.key)?.ops ?? []).map(entry => entry.op),
           opIds: (queues.get(identity.key)?.ops ?? []).map(entry => entry.id),
         })
@@ -995,15 +1086,19 @@ export async function apply(ctx, config) {
         const renderedBytes = typeof body.image === 'string' && body.image !== ''
           ? Buffer.from(body.image, 'base64')
           : null
+        const writeMeta = {}
         const rev = await writeDocument(
           file,
           sceneToWrite,
           current.rev,
           renderedBytes,
+          writeMeta,
         )
-        const syncedFileIds = Object.keys(pruneOrphanFiles(sceneToWrite, { includeDeletedElements: true }).scene.files ?? {})
+        const persistedScene = writeMeta.writtenScene ?? sceneToWrite
+        const syncedFileIds = Object.keys(pruneOrphanFiles(persistedScene, { includeDeletedElements: true }).scene.files ?? {})
+        const fileMeta = await collectFileMeta(persistedScene, file)
         noteRequest('save', { name: canvas, session: body.session ?? null, status: 200, file })
-        sendJson(response, 200, { name: canvas, rev, syncedFileIds })
+        sendJson(response, 200, { name: canvas, documentFile: file, rev, syncedFileIds, fileMeta })
       } catch (error) {
         noteRequest('save', { status: error.status ?? 500, error: String(error.message ?? error) })
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })

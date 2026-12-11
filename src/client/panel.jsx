@@ -34,6 +34,7 @@ import {
 } from './icons.jsx'
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
+import { ImageInspectorPanel } from './image-inspector-panel.jsx'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
 import { GenerationOverlay } from './generation-overlay.jsx'
 import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
@@ -719,6 +720,8 @@ function renderPanel(props) {
   const revRef = useRef('0:0')
   const baseSceneRef = useRef(null)
   const syncedFileIdsRef = useRef(new Set())
+  const fileMetaRef = useRef({})
+  const documentFileRef = useRef(null)
   const storageSettingsRef = useRef({ storageMode: 'sidecar', imageCompression: 'lossless', webpQuality: 0.9, maxImageDimension: 0 })
   const imageConfigRef = useRef(null)
   const docFormatRef = useRef('excalidraw')
@@ -885,6 +888,8 @@ function renderPanel(props) {
       revRef.current = payload.rev
       baseSceneRef.current = loaded
       syncedFileIdsRef.current = new Set(Object.keys(loaded.files ?? {}))
+      fileMetaRef.current = payload.fileMeta && typeof payload.fileMeta === 'object' ? payload.fileMeta : {}
+      documentFileRef.current = typeof payload.documentFile === 'string' ? payload.documentFile : null
       docFormatRef.current = payload.format ?? formatOfTarget(next)
       savedRef.current = fingerprint(loaded.elements, loaded.appState?.viewBackgroundColor)
       stampRef.current = sceneStamp(loaded.elements ?? [], loaded.appState?.viewBackgroundColor)
@@ -1103,6 +1108,12 @@ function renderPanel(props) {
           syncedFileIdsRef.current = new Set(result.syncedFileIds)
         } else {
           for (const id of sentNewFileIds) syncedFileIdsRef.current.add(id)
+        }
+        if (result.fileMeta && typeof result.fileMeta === 'object') {
+          fileMetaRef.current = result.fileMeta
+        }
+        if (typeof result.documentFile === 'string' && result.documentFile !== '') {
+          documentFileRef.current = result.documentFile
         }
         savedRef.current = fingerprint(payload.scene.elements, payload.scene.appState?.viewBackgroundColor)
         stampRef.current = sceneStamp(payload.scene.elements ?? [], payload.scene.appState?.viewBackgroundColor)
@@ -2647,6 +2658,13 @@ function renderPanel(props) {
             UIOptions={UI_OPTIONS}
           />
           <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} target={target} sessionId={sessionId} />
+          <ImageInspectorPanel
+            apiRef={apiRef}
+            canvasRef={canvasBoxRef}
+            fileMetaRef={fileMetaRef}
+            documentFileRef={documentFileRef}
+            t={t}
+          />
           <GenerationOverlay
             apiRef={apiRef}
             jobs={visibleGenerationJobs}

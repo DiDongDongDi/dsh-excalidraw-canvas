@@ -716,17 +716,111 @@ export const PANEL_CSS = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Frame Layers panel embedded inside Excalidraw's left inspector Layers fieldset. */
-.dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"] {
+/* Frame Layers panel & Image Inspector embedded inside Excalidraw's left inspector. */
+.dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"],
+.dxc-canvas .App-menu__left[data-dxc-image-info-menu="true"] {
   width: 268px !important;
   max-width: calc(100% - 24px);
   overflow-x: hidden !important;
 }
-.dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"] .panelColumn {
+.dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"] .panelColumn,
+.dxc-canvas .App-menu__left[data-dxc-image-info-menu="true"] .panelColumn {
   min-width: 0;
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+}
+.dxc-image-info-host {
+  min-width: 0 !important;
+  min-inline-size: 0 !important;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+}
+.dxc-image-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-outline-variant, var(--dsw-alias-border-l1));
+  background: var(--color-surface-low, var(--dsw-alias-bg-base));
+  color: var(--color-on-surface, var(--dsw-alias-label-primary));
+  font-size: 11px;
+  line-height: 1.4;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.dxc-image-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.dxc-image-info-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--color-gray-60, var(--dsw-alias-label-secondary));
+}
+.dxc-image-info-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dxc-image-info-sub {
+  font-weight: 400;
+  color: var(--color-gray-60, var(--dsw-alias-label-secondary));
+}
+.dxc-image-info-tag {
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  background: var(--color-surface-high, var(--dsw-alias-bg-layer-2));
+  color: var(--color-on-surface, var(--dsw-alias-label-primary));
+}
+.dxc-image-info-path-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-border-outline-variant, var(--dsw-alias-border-l1));
+  min-width: 0;
+}
+.dxc-image-info-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--color-gray-60, var(--dsw-alias-label-secondary));
+  word-break: break-all;
+  user-select: text;
+  max-height: 54px;
+  overflow-y: auto;
+}
+.dxc-image-info-copy {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-outline-variant, var(--dsw-alias-border-l2));
+  background: var(--color-surface-high, var(--dsw-alias-bg-layer-2));
+  color: var(--color-on-surface, var(--dsw-alias-label-primary));
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.dxc-image-info-copy:hover {
+  border-color: var(--color-primary, #6965db);
 }
 .dxc-canvas fieldset[data-dxc-frame-layers="true"] {
   min-width: 0 !important;
