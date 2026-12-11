@@ -1844,12 +1844,26 @@ export async function apply(ctx, config) {
    * @returns the declared tool value.
    */
   const describeOutcome = (outcome, canvas, copy) => {
-    if (outcome?.applied === true) return { applied: true, summary: copy.done }
+    if (outcome?.applied === true) {
+      const reconciled = outcome.detail?.reconciled === true
+      return {
+        applied: true,
+        summary: reconciled
+          ? `${copy.done} The panel first answered "not applied", but the change had already landed after its save retried.`
+          : copy.done,
+      }
+    }
     if (outcome?.answered === true) {
-      const reason = outcome.detail?.error
+      // A refusal often carries no message at all (the panel answers `{ error: null }`),
+      // and ": null" told the caller nothing, so only a real reason is printed.
+      const raw = outcome.detail?.error ?? outcome.detail?.message ?? outcome.detail?.reason
+      const reason = typeof raw === 'string' && raw.trim() !== '' && raw.trim() !== 'null' ? `: ${raw.trim()}` : ''
+      const hint = reason === ''
+        ? ' (it gave no reason — usually a save conflict with another writer, so refresh the panel and retry)'
+        : ''
       return {
         applied: false,
-        summary: `${copy.failed}${reason === undefined ? '' : `: ${reason}`}. Canvas "${canvas}" was not changed.`,
+        summary: `${copy.failed}${reason}${hint}. Canvas "${canvas}" was not changed.`,
       }
     }
     return { applied: false, summary: copy.queued }
@@ -1857,6 +1871,43 @@ export async function apply(ctx, config) {
 
   /** Whether an open browser panel is currently polling this exact canvas. */
   const isPanelActive = key => (Date.now() - (panelSeen.get(key) ?? 0)) < PANEL_ACTIVE_MS
+
+  /**
+   * Check whether a refused operation actually landed.
+   *
+   * The panel can answer "not applied" and still write the scene moments later when
+   * its own save retries a conflict, which used to report a failure for an image that
+   * was already on the Canvas. Re-read the document and look for the operation's
+   * effects before believing the refusal.
+   * @param identity - resolved canvas identity.
+   * @param op - the dispatched operation.
+   * @returns `true` when every expected effect is visible in the saved document.
+   */
+  const operationLanded = async (identity, op) => {
+    const expectPresent = []
+    const expectAbsent = []
+    if (op?.kind === 'images') {
+      for (const placement of op.placements ?? []) {
+        if (typeof placement?.id === 'string' && placement.id !== '') expectPresent.push(placement.id)
+      }
+    } else if (op?.kind === 'edit') {
+      for (const node of op.addNodes ?? []) {
+        if (typeof node?.id === 'string' && node.id !== '') expectPresent.push(node.id)
+      }
+      for (const id of op.remove ?? []) {
+        if (typeof id === 'string' && id !== '') expectAbsent.push(id)
+      }
+    }
+    const expected = expectPresent.length + expectAbsent.length
+    if (expected === 0) return false
+    const document = await readDocument(identity.file)
+    const live = new Set(
+      (document.scene?.elements ?? []).filter(el => el?.isDeleted !== true).map(el => el.id),
+    )
+    const done = expectPresent.filter(id => live.has(id)).length
+      + expectAbsent.filter(id => !live.has(id)).length
+    return done === expected
+  }
 
   /**
    * Execute a write operation directly on the Host in pure Node.js when no
@@ -1988,7 +2039,18 @@ export async function apply(ctx, config) {
       const id = enqueue(identity.key, op)
       if (!isPanelOriginated) requestOpen(identity)
       const outcome = await waitForApply(identity.key, [id], timeoutMs)
-      if (outcome.answered === true) return outcome
+      if (outcome.answered === true) {
+        if (outcome.applied === true) return outcome
+        // A refusal is not proof of failure: the panel may retry its save and win the
+        // conflict a moment later. Give that retry a short window, then trust the file.
+        for (const delayMs of [400, 800]) {
+          await new Promise(resolve => setTimeout(resolve, delayMs))
+          if (await operationLanded(identity, op)) {
+            return { answered: true, applied: true, detail: { reconciled: true, reported: outcome.detail ?? null } }
+          }
+        }
+        return outcome
+      }
       // Panel closed mid-flight: drop the unanswered queue entry and finish on Host.
       settle(identity.key, [id], { applied: false, detail: null })
     }
