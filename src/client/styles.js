@@ -486,4 +486,105 @@ export const PANEL_CSS = `
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
 }
+.dxc-ai-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dxc-settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+}
+.dxc-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dxc-settings-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dxc-settings-section-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.dxc-settings-section-head span {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-secondary);
+}
+.dxc-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dxc-settings-label {
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+}
+.dxc-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  gap: 2px;
+}
+.dxc-segmented-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dxc-segmented-btn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.dxc-segmented-btn--active {
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+.dxc-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dxc-settings-form .dxc-ai-field label {
+  font-size: 12px;
+}
+.dxc-settings-form .dxc-input,
+.dxc-settings-form .dxc-select {
+  height: 30px;
+  font-size: 12.5px;
+}
+.dxc-settings-form .dxc-button {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+.dxc-settings-probe {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}
 `

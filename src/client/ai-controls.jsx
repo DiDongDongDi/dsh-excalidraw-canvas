@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { canvasApi } from './api.js'
 import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
 import { computeSelectionToolbarState } from './selection-toolbar.js'
+import { onThemePreferenceStored, readThemePreference, storeThemePreference } from './theme-preference.js'
 
 const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4']
 const DEFAULT_URLS = {
@@ -188,9 +189,9 @@ export function AiGeneratePopover(props) {
   )
 }
 
-/** Modal for editing Image Backend settings (`openai`, `gemini`, `command`) & testing connectivity. */
-export function ImageSettingsModal(props) {
-  const { t, onClose, onSaved } = props
+/** Shared Image Backend form (`openai`, `gemini`, `command`) used by both DSH Plugin Settings and the fallback modal. */
+export function ImageSettingsForm(props) {
+  const { t, onSaved, onAfterSave, variant = 'modal' } = props
   const [provider, setProvider] = useState('openai')
   const [baseUrl, setBaseUrl] = useState(DEFAULT_URLS.openai)
   const [model, setModel] = useState(DEFAULT_MODELS.openai)
@@ -294,14 +295,15 @@ export function ImageSettingsModal(props) {
       const updated = await canvasApi.saveImageConfig(buildPatch(false))
       hydrateFromConfig(updated)
       setProfileName('')
-      onSaved(t('ai.cfgSaved'))
-      onClose()
+      setProbe({ ok: true, message: t('ai.cfgSaved') })
+      onSaved?.(t('ai.cfgSaved'))
+      onAfterSave?.()
     } catch (error) {
       setProbe({ ok: false, message: error.message })
     } finally {
       setBusy(false)
     }
-  }, [buildPatch, hydrateFromConfig, onClose, onSaved, t])
+  }, [buildPatch, hydrateFromConfig, onAfterSave, onSaved, t])
 
   const handleTest = useCallback(async () => {
     setBusy(true)
@@ -339,7 +341,8 @@ export function ImageSettingsModal(props) {
     try {
       const updated = await canvasApi.saveImageConfig({ deleteProfile: activeProfile })
       hydrateFromConfig(updated)
-      onSaved(t('ai.cfgProfileDeleted'))
+      setProbe({ ok: true, message: t('ai.cfgProfileDeleted') })
+      onSaved?.(t('ai.cfgProfileDeleted'))
     } catch (error) {
       setProbe({ ok: false, message: error.message })
     } finally {
@@ -348,119 +351,187 @@ export function ImageSettingsModal(props) {
   }, [activeProfile, hydrateFromConfig, onSaved, t])
 
   return (
+    <div className={variant === 'page' ? 'dxc-settings-form' : 'dxc-ai-form'}>
+      {profiles.length > 0 && (
+        <div className="dxc-ai-field">
+          <label>{t('ai.profile')}</label>
+          <div className="dxc-ai-row">
+            <select
+              className="dxc-select"
+              style={{ flex: '1 1 auto' }}
+              value={activeProfile}
+              onChange={e => void handleSwitchProfile(e.target.value)}
+            >
+              <option value="">{t('ai.profileDefault')}</option>
+              {profiles.map(p => <option key={p.name} value={p.name}>{p.name} ({p.provider})</option>)}
+            </select>
+            {activeProfile !== '' && (
+              <button
+                type="button"
+                className="dxc-button dxc-quiet"
+                disabled={busy}
+                onClick={() => void handleDeleteProfile()}
+              >
+                {t('ai.cfgDeleteProfile')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="dxc-ai-field">
+        <label>{t('ai.cfgProvider')}</label>
+        <select className="dxc-select" value={provider} onChange={e => onProviderChange(e.target.value)}>
+          <option value="openai">{t('ai.providerOpenAi')}</option>
+          <option value="gemini">{t('ai.providerGemini')}</option>
+          <option value="command">{t('ai.providerCommand')}</option>
+        </select>
+      </div>
+
+      {provider === 'command' ? (
+        <>
+          <div className="dxc-ai-field">
+            <label>{t('ai.cfgExecutable')}</label>
+            <input className="dxc-input" value={executable} onChange={e => setExecutable(e.target.value)} placeholder="/usr/bin/python3" />
+          </div>
+          <div className="dxc-ai-field">
+            <label>{t('ai.cfgArgs')}</label>
+            <input className="dxc-input" value={argsText} onChange={e => setArgsText(e.target.value)} placeholder="/path/to/generate.py" />
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="dxc-ai-field">
+            <label>{t('ai.cfgBaseUrl')}</label>
+            <input className="dxc-input" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} />
+          </div>
+          <div className="dxc-ai-field">
+            <label>{t('ai.cfgModel')}</label>
+            <input className="dxc-input" value={model} onChange={e => setModel(e.target.value)} />
+          </div>
+          <div className="dxc-ai-field">
+            <label>
+              {t('ai.cfgApiKey')}
+              {keyPreview ? ` (${t('ai.cfgKeySaved')}: ${keyPreview})` : ''}
+            </label>
+            <input
+              className="dxc-input"
+              type="password"
+              value={apiKey}
+              onChange={e => setApiKey(e.target.value)}
+              placeholder={keyPreview ? keyPreview : 'sk-... / AIza...'}
+            />
+          </div>
+        </>
+      )}
+
+      <div className="dxc-ai-row">
+        <div className="dxc-ai-field" style={{ flex: '0 0 140px' }}>
+          <label>{t('ai.cfgConcurrency')}</label>
+          <input
+            className="dxc-input"
+            type="number"
+            min={1}
+            max={6}
+            value={concurrency}
+            onChange={e => setConcurrency(e.target.value)}
+          />
+        </div>
+        <div className="dxc-ai-field" style={{ flex: '1 1 auto' }}>
+          <label>{t('ai.cfgProfileName')}</label>
+          <input className="dxc-input" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="nano-banana" />
+        </div>
+      </div>
+
+      {probe !== null && (
+        <div className={`dxc-settings-probe ${probe.ok === true ? 'dxc-status-saved' : probe.ok === false ? 'dxc-status-error' : ''}`}>
+          {probe.message}
+        </div>
+      )}
+
+      <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="dxc-button" disabled={busy} onClick={() => void handleTest()}>
+          {t('ai.cfgTest')}
+        </button>
+        <button type="button" className="dxc-button dxc-primary" disabled={busy} onClick={() => void handleSave()}>
+          {t('ai.cfgSave')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Fallback modal for editing Image Backend settings when DSH plugin settings navigation is unavailable. */
+export function ImageSettingsModal(props) {
+  const { t, onClose, onSaved } = props
+  return (
     <div className="dxc-ai-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div className="dxc-ai-modal" role="dialog" aria-label={t('ai.cfgTitle')}>
         <div className="dxc-ai-header">
           <strong>{t('ai.cfgTitle')}</strong>
           <button type="button" className="dxc-button dxc-quiet" onClick={onClose}>{t('ai.cfgClose')}</button>
         </div>
-
-        {profiles.length > 0 && (
-          <div className="dxc-ai-field">
-            <label>{t('ai.profile')}</label>
-            <div className="dxc-ai-row">
-              <select
-                className="dxc-select"
-                style={{ flex: '1 1 auto' }}
-                value={activeProfile}
-                onChange={e => void handleSwitchProfile(e.target.value)}
-              >
-                <option value="">{t('ai.profileDefault')}</option>
-                {profiles.map(p => <option key={p.name} value={p.name}>{p.name} ({p.provider})</option>)}
-              </select>
-              {activeProfile !== '' && (
-                <button
-                  type="button"
-                  className="dxc-button dxc-quiet"
-                  disabled={busy}
-                  onClick={() => void handleDeleteProfile()}
-                >
-                  {t('ai.cfgDeleteProfile')}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="dxc-ai-field">
-          <label>{t('ai.cfgProvider')}</label>
-          <select className="dxc-select" value={provider} onChange={e => onProviderChange(e.target.value)}>
-            <option value="openai">{t('ai.providerOpenAi')}</option>
-            <option value="gemini">{t('ai.providerGemini')}</option>
-            <option value="command">{t('ai.providerCommand')}</option>
-          </select>
-        </div>
-
-        {provider === 'command' ? (
-          <>
-            <div className="dxc-ai-field">
-              <label>{t('ai.cfgExecutable')}</label>
-              <input className="dxc-input" value={executable} onChange={e => setExecutable(e.target.value)} placeholder="/usr/bin/python3" />
-            </div>
-            <div className="dxc-ai-field">
-              <label>{t('ai.cfgArgs')}</label>
-              <input className="dxc-input" value={argsText} onChange={e => setArgsText(e.target.value)} placeholder="/path/to/generate.py" />
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="dxc-ai-field">
-              <label>{t('ai.cfgBaseUrl')}</label>
-              <input className="dxc-input" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} />
-            </div>
-            <div className="dxc-ai-field">
-              <label>{t('ai.cfgModel')}</label>
-              <input className="dxc-input" value={model} onChange={e => setModel(e.target.value)} />
-            </div>
-            <div className="dxc-ai-field">
-              <label>
-                {t('ai.cfgApiKey')}
-                {keyPreview ? ` (${t('ai.cfgKeySaved')}: ${keyPreview})` : ''}
-              </label>
-              <input
-                className="dxc-input"
-                type="password"
-                value={apiKey}
-                onChange={e => setApiKey(e.target.value)}
-                placeholder={keyPreview ? keyPreview : 'sk-... / AIza...'}
-              />
-            </div>
-          </>
-        )}
-
-        <div className="dxc-ai-row">
-          <div className="dxc-ai-field" style={{ flex: '0 0 120px' }}>
-            <label>{t('ai.cfgConcurrency')}</label>
-            <input
-              className="dxc-input"
-              type="number"
-              min={1}
-              max={6}
-              value={concurrency}
-              onChange={e => setConcurrency(e.target.value)}
-            />
-          </div>
-          <div className="dxc-ai-field" style={{ flex: '1 1 auto' }}>
-            <label>{t('ai.cfgProfileName')}</label>
-            <input className="dxc-input" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="nano-banana" />
-          </div>
-        </div>
-
-        {probe !== null && (
-          <div className={`dxc-status ${probe.ok === true ? 'dxc-status-saved' : probe.ok === false ? 'dxc-status-error' : ''}`}>
-            {probe.message}
-          </div>
-        )}
-
-        <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
-          <button type="button" className="dxc-button" disabled={busy} onClick={() => void handleTest()}>
-            {t('ai.cfgTest')}
-          </button>
-          <button type="button" className="dxc-button dxc-primary" disabled={busy} onClick={() => void handleSave()}>
-            {t('ai.cfgSave')}
-          </button>
-        </div>
+        <ImageSettingsForm t={t} onSaved={onSaved} onAfterSave={onClose} variant="modal" />
       </div>
+    </div>
+  )
+}
+
+/** Official DSH Plugin Settings page rendered inside `plugins.bundle.config` (`dsh-excalidraw-canvas`). */
+export function PluginSettingsPage(props) {
+  const { t, view } = props
+  const [themePref, setThemePref] = useState(() => readThemePreference())
+
+  useEffect(() => onThemePreferenceStored(next => setThemePref(next)), [])
+
+  const selectTheme = useCallback((next) => {
+    storeThemePreference(next)
+    setThemePref(next)
+  }, [])
+
+  if (view === 'summary') {
+    return <span>{t('settings.summary')}</span>
+  }
+
+  const themeOptions = [
+    { id: 'system', label: t('settings.themeSystem') },
+    { id: 'light', label: t('settings.themeLight') },
+    { id: 'dark', label: t('settings.themeDark') },
+  ]
+
+  return (
+    <div className="dxc-settings-page">
+      <section className="dxc-settings-card">
+        <div className="dxc-settings-section-head">
+          <strong>{t('settings.canvasTitle')}</strong>
+          <span>{t('settings.canvasThemeHint')}</span>
+        </div>
+        <div className="dxc-settings-row">
+          <span className="dxc-settings-label">{t('settings.canvasTheme')}</span>
+          <div className="dxc-segmented" role="radiogroup" aria-label={t('settings.canvasTheme')}>
+            {themeOptions.map(opt => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={themePref === opt.id}
+                className={`dxc-segmented-btn ${themePref === opt.id ? 'dxc-segmented-btn--active' : ''}`}
+                onClick={() => selectTheme(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="dxc-settings-card">
+        <div className="dxc-settings-section-head">
+          <strong>{t('settings.imageTitle')}</strong>
+          <span>{t('settings.imageHint')}</span>
+        </div>
+        <ImageSettingsForm t={t} variant="page" />
+      </section>
     </div>
   )
 }

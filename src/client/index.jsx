@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react'
 /** Headless export helpers reused by the Host when no browser panel is open. */
 export const headlessExporters = { exportToBlob, exportToSvg, restoreElements }
 import { canvasApi } from './api.js'
+import { PluginSettingsPage } from './ai-controls.jsx'
 import { CanvasIcon } from './icons.jsx'
 import { PANEL_CSS } from './styles.js'
 import { Panel } from './panel.jsx'
@@ -27,6 +28,8 @@ export const inject = ['slots']
 
 /** Tab-type identity: the key the body, title, and guide card register under. */
 const PANEL_ID = 'dsh-excalidraw-canvas/panel'
+/** npm bundle package name used to key DSH's official `plugins.bundle.config` slot. */
+const BUNDLE_PACKAGE_NAME = 'dsh-excalidraw-canvas'
 /** Page kind the sidebar dispatches for this tab type. */
 export const PANEL_KIND = 'excalidraw'
 /** How often the background watcher asks for agent open requests. */
@@ -145,6 +148,23 @@ function applyPlugin(ctx) {
     }
   }, 'dsh-excalidraw-canvas: copy')
 
+  /**
+   * Open this plugin's official DSH Plugin Settings page when `pluginNavigation` is available.
+   * @returns whether navigation succeeded.
+   */
+  const openPluginSettings = () => {
+    try {
+      const nav = ctx.get('pluginNavigation')
+      if (typeof nav?.openBundle === 'function') {
+        nav.openBundle(BUNDLE_PACKAGE_NAME)
+        return true
+      }
+    } catch {
+      // Fall back to the inline settings modal when pluginNavigation is absent.
+    }
+    return false
+  }
+
   ctx.inject(['sidebarRightTabs'], (owner) => {
     try {
       const tabs = owner.get('sidebarRightTabs')
@@ -210,6 +230,7 @@ function applyPlugin(ctx) {
             lang: activeLanguage(locale),
             sessionId,
             onToggleFullscreen: toggleFullscreen,
+            onOpenPluginSettings: openPluginSettings,
           }),
         }, Panel)
       })
@@ -236,7 +257,12 @@ function applyPlugin(ctx) {
         name: 'main',
         key: MAIN_PANEL_ID,
         locale: NAMESPACE,
-        inject: () => ({ t, lang: activeLanguage(locale), onToggleFullscreen: toggleFullscreen }),
+        inject: () => ({
+          t,
+          lang: activeLanguage(locale),
+          onToggleFullscreen: toggleFullscreen,
+          onOpenPluginSettings: openPluginSettings,
+        }),
       }, Panel))
 
       const disposeIcon = slots.inject('sidebar.panellist', () => slots.register({
@@ -247,11 +273,28 @@ function applyPlugin(ctx) {
         label: () => t('panel.title'),
       }, CanvasPanelIcon))
 
+      // Official DSH Plugin Settings page (Plugins -> Excalidraw Canvas detail page),
+      // plus legacy `settings.plugin.item` for older DSH hosts (<= 0.1.5).
+      const disposeBundleConfig = slots.inject('plugins.bundle.config', () => slots.register({
+        name: 'plugins.bundle.config',
+        key: BUNDLE_PACKAGE_NAME,
+        locale: NAMESPACE,
+        inject: () => ({ t }),
+      }, PluginSettingsPage))
+      const disposeLegacySettings = slots.inject('settings.plugin.item', () => slots.register({
+        name: 'settings.plugin.item',
+        key: MAIN_PANEL_ID,
+        locale: NAMESPACE,
+        inject: () => ({ t }),
+      }, PluginSettingsPage))
+
       reportToHost('left-panel-registered')
       return () => {
         try {
           disposeMain()
           disposeIcon()
+          disposeBundleConfig()
+          disposeLegacySettings()
         } catch {
           // A slot service already torn down needs no cleanup.
         }
@@ -329,6 +372,7 @@ function applyPlugin(ctx) {
           t={props.t}
           lang={props.lang}
           onToggleFullscreen={toggleFullscreen}
+          onOpenPluginSettings={openPluginSettings}
         />
       )
     }

@@ -12,6 +12,8 @@
 
 /** Storage key shared across every canvas panel tab in this origin. */
 export const THEME_STORAGE_KEY = 'dsh-excalidraw-canvas.theme'
+/** Same-window event name so changes in Plugin Settings update open panels immediately. */
+export const THEME_CHANGE_EVENT = 'dsh-excalidraw-canvas:theme-change'
 
 /** Allowed preference values in toolbar cycle order. */
 export const THEME_PREFERENCES = ['system', 'light', 'dark']
@@ -35,7 +37,11 @@ export function readThemePreference(storage = globalThis.localStorage) {
  * @param preference - `'system' | 'light' | 'dark'`.
  * @param storage - Web Storage implementation (defaults to `globalThis.localStorage`).
  */
-export function storeThemePreference(preference, storage = globalThis.localStorage) {
+export function storeThemePreference(
+  preference,
+  storage = globalThis.localStorage,
+  target = globalThis.window,
+) {
   if (!THEME_PREFERENCES.includes(preference)) return
   try {
     if (preference === 'system') {
@@ -45,6 +51,13 @@ export function storeThemePreference(preference, storage = globalThis.localStora
     }
   } catch {
     // Blocked or full storage still lets the current tab apply the theme.
+  }
+  try {
+    if (target && typeof target.dispatchEvent === 'function' && typeof Event === 'function') {
+      target.dispatchEvent(new Event(THEME_CHANGE_EVENT))
+    }
+  } catch {
+    // Non-DOM test environments may omit EventTarget.
   }
 }
 
@@ -95,11 +108,18 @@ export function onThemePreferenceStored(
   storage = globalThis.localStorage,
 ) {
   if (!target || typeof target.addEventListener !== 'function') return () => {}
-  const listener = (event) => {
+  const onStorage = (event) => {
     if (event.key === THEME_STORAGE_KEY || event.key === null) {
       onChange(readThemePreference(storage))
     }
   }
-  target.addEventListener('storage', listener)
-  return () => target.removeEventListener('storage', listener)
+  const onLocal = () => {
+    onChange(readThemePreference(storage))
+  }
+  target.addEventListener('storage', onStorage)
+  target.addEventListener(THEME_CHANGE_EVENT, onLocal)
+  return () => {
+    target.removeEventListener('storage', onStorage)
+    target.removeEventListener(THEME_CHANGE_EVENT, onLocal)
+  }
 }

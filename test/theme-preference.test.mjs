@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  THEME_CHANGE_EVENT,
   THEME_PREFERENCES,
   THEME_STORAGE_KEY,
   nextThemePreference,
@@ -97,6 +98,20 @@ test('synchronizes theme preference across tabs via storage events', () => {
   storage.setItem(THEME_STORAGE_KEY, 'dark')
   target.emit({ key: THEME_STORAGE_KEY })
   assert.deepEqual(seen, ['dark'])
+
+  // Same-window storeThemePreference broadcasts live updates via EventTarget.
+  const localTarget = new EventTarget()
+  const localSeen = []
+  const disposeLocal = onThemePreferenceStored(pref => localSeen.push(pref), localTarget, storage)
+  storeThemePreference('light', storage, localTarget)
+  storeThemePreference('system', storage, localTarget)
+  assert.deepEqual(localSeen, ['light', 'system'])
+  disposeLocal()
+  storeThemePreference('dark', storage, localTarget)
+  assert.deepEqual(localSeen, ['light', 'system'])
+
+  // Clean up storage listener test below.
+  assert.equal(typeof THEME_CHANGE_EVENT, 'string')
 
   // Storage clear (key === null) falls back to system.
   storage.clear()

@@ -2142,7 +2142,12 @@ function renderPanel(props) {
               initialMode={aiPopover.mode}
               referenceElementId={aiPopover.referenceElementId ?? null}
               onClose={() => setAiPopover(null)}
-              onOpenSettings={() => { setAiPopover(null); setAiSettingsOpen(true) }}
+              onOpenSettings={() => {
+                setAiPopover(null)
+                if (props.onOpenPluginSettings?.() !== true) {
+                  setAiSettingsOpen(true)
+                }
+              }}
               onGenerated={msg => flash(msg)}
               onError={msg => setFailure(msg)}
             />
