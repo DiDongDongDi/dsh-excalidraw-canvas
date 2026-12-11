@@ -7,6 +7,8 @@
  * @module dsh-excalidraw-canvas/client/selection-toolbar
  */
 
+import { detectMaskSelection } from './mask-rasterizer.js'
+
 const BAR_GAP = 12
 const TOP_SAFE_MARGIN = 58
 const HORIZONTAL_CLAMP_MARGIN = 96
@@ -21,7 +23,7 @@ const BOTTOM_SAFE_MARGIN = 48
  * @returns `{ visible, x, y, placement, selectedIds, singleImageId }`.
  */
 export function computeSelectionToolbarState(elements, appState) {
-  const hidden = { visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null }
+  const hidden = { visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null, maskContext: null }
   if (!Array.isArray(elements) || !appState || typeof appState !== 'object') return hidden
   if (appState.viewModeEnabled === true) return hidden
   if (
@@ -92,6 +94,13 @@ export function computeSelectionToolbarState(elements, appState) {
   const singleImageId = nonTextPicked.length === 1 && nonTextPicked[0].type === 'image'
     ? nonTextPicked[0].id
     : null
+  const detectedMask = detectMaskSelection(elements, selectedIds)
+  const maskContext = detectedMask
+    ? {
+      baseImageId: detectedMask.baseImage.id,
+      maskElementIds: detectedMask.maskElements.map(el => el.id),
+    }
+    : null
 
   return {
     visible: true,
@@ -100,5 +109,6 @@ export function computeSelectionToolbarState(elements, appState) {
     placement,
     selectedIds: picked.map(el => el.id),
     singleImageId,
+    maskContext,
   }
 }

@@ -44,34 +44,58 @@ export function imageSkeletonPlan(placements, frames = []) {
     backgroundColor: 'transparent',
     roughness: 0,
     roundness: null,
+    ...(frame.customData !== undefined ? { customData: frame.customData } : {}),
   }))
 
-  const imageSkeletons = placementList.map(placement => ({
-    id: placement.id,
-    type: 'image',
-    fileId: placement.fileId,
-    x: placement.x,
-    y: placement.y,
-    width: placement.width,
-    height: placement.height,
-    status: 'saved',
-    scale: [1, 1],
-    crop: null,
-    angle: 0,
-    strokeColor: '#1e1e1e',
-    backgroundColor: 'transparent',
-    fillStyle: 'solid',
-    strokeWidth: 1,
-    strokeStyle: 'solid',
-    roughness: 1,
-    opacity: 100,
-    // A frame in this batch links its children itself; one outside the batch
-    // keeps the id it was given, so an image can still join an existing frame.
-    ...(typeof placement.frameId === 'string' && placement.frameId !== '' && !frameIds.has(placement.frameId)
+  const imageSkeletons = placementList.map(placement => {
+    const externalFrame = typeof placement.frameId === 'string' && placement.frameId !== '' && !frameIds.has(placement.frameId)
       ? { frameId: placement.frameId }
-      : {}),
-    ...(placement.customData !== undefined ? { customData: placement.customData } : {}),
-  }))
+      : {}
+    if (placement.type === 'text') {
+      return {
+        id: placement.id,
+        type: 'text',
+        text: String(placement.text ?? ''),
+        x: placement.x,
+        y: placement.y,
+        ...(Number.isFinite(placement.width) ? { width: placement.width } : {}),
+        ...(Number.isFinite(placement.height) ? { height: placement.height } : {}),
+        fontSize: Number.isFinite(placement.fontSize) ? placement.fontSize : 20,
+        fontFamily: Number.isFinite(placement.fontFamily) ? placement.fontFamily : 6,
+        textAlign: placement.textAlign ?? 'left',
+        verticalAlign: placement.verticalAlign ?? 'top',
+        strokeColor: placement.strokeColor ?? '#1e1e1e',
+        backgroundColor: 'transparent',
+        roughness: Number.isFinite(placement.roughness) ? placement.roughness : 0,
+        opacity: Number.isFinite(placement.opacity) ? placement.opacity : 100,
+        angle: Number.isFinite(placement.angle) ? placement.angle : 0,
+        ...externalFrame,
+        ...(placement.customData !== undefined ? { customData: placement.customData } : {}),
+      }
+    }
+    return {
+      id: placement.id,
+      type: 'image',
+      fileId: placement.fileId,
+      x: placement.x,
+      y: placement.y,
+      width: placement.width,
+      height: placement.height,
+      status: 'saved',
+      scale: [1, 1],
+      crop: null,
+      angle: Number.isFinite(placement.angle) ? placement.angle : 0,
+      strokeColor: '#1e1e1e',
+      backgroundColor: 'transparent',
+      fillStyle: 'solid',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      roughness: 1,
+      opacity: Number.isFinite(placement.opacity) ? placement.opacity : 100,
+      ...externalFrame,
+      ...(placement.customData !== undefined ? { customData: placement.customData } : {}),
+    }
+  })
 
   return { frameSkeletons, imageSkeletons }
 }

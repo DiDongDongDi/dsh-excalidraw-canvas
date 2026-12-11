@@ -11,8 +11,9 @@ import { canvasApi } from './api.js'
 import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
 import { computeSelectionToolbarState } from './selection-toolbar.js'
 import { onThemePreferenceStored, readThemePreference, storeThemePreference } from './theme-preference.js'
+import { emitPosterFontSettingsChange } from './poster-fonts.js'
 
-const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4']
+const RATIOS = ['1:1', '4:5', '3:4', '4:3', '16:9', '9:16']
 const DEFAULT_URLS = {
   openai: 'https://api.openai.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
@@ -49,6 +50,7 @@ export function AiGeneratePopover(props) {
   const [prompt, setPrompt] = useState('')
   const [ratio, setRatio] = useState('1:1')
   const [transparent, setTransparent] = useState(false)
+  const [includePreview, setIncludePreview] = useState(false)
   const [profile, setProfile] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -84,6 +86,10 @@ export function AiGeneratePopover(props) {
         payload.placement = 'frames'
         payload.includeOriginal = Boolean(referenceElementId)
         payload.includeComposite = true
+      } else if (mode === 'svg') {
+        payload.mode = 'svg_layering'
+        payload.prompt = trimmed
+        payload.includePreview = includePreview
       } else {
         payload.prompt = trimmed
         payload.transparent = transparent
@@ -101,7 +107,7 @@ export function AiGeneratePopover(props) {
     } finally {
       setBusy(false)
     }
-  }, [busy, mode, onClose, onError, onGenerated, profile, prompt, ratio, referenceElementId, sessionId, t, target, transparent])
+  }, [busy, includePreview, mode, onClose, onError, onGenerated, profile, prompt, ratio, referenceElementId, sessionId, t, target, transparent])
 
   return (
     <div className="dxc-ai-popover" role="dialog" aria-label={t('ai.title')}>
@@ -128,6 +134,13 @@ export function AiGeneratePopover(props) {
         </button>
         <button
           type="button"
+          className={`dxc-ai-tab ${mode === 'svg' ? 'dxc-ai-tab--active' : ''}`}
+          onClick={() => setMode('svg')}
+        >
+          {t('ai.modeSvg')}
+        </button>
+        <button
+          type="button"
           className={`dxc-ai-tab ${mode === 'layers' ? 'dxc-ai-tab--active' : ''}`}
           onClick={() => setMode('layers')}
         >
@@ -143,7 +156,7 @@ export function AiGeneratePopover(props) {
         className="dxc-ai-textarea"
         value={prompt}
         onChange={e => setPrompt(e.target.value)}
-        placeholder={mode === 'layers' ? t('ai.layersPlaceholder') : t('ai.promptPlaceholder')}
+        placeholder={mode === 'layers' ? t('ai.layersPlaceholder') : (mode === 'svg' ? t('ai.svgPlaceholder') : t('ai.promptPlaceholder'))}
         onKeyDown={e => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             e.preventDefault()
@@ -162,6 +175,12 @@ export function AiGeneratePopover(props) {
           <label className="dxc-ai-check">
             <input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} />
             <span>{t('ai.transparent')}</span>
+          </label>
+        )}
+        {mode === 'svg' && (
+          <label className="dxc-ai-check">
+            <input type="checkbox" checked={includePreview} onChange={e => setIncludePreview(e.target.checked)} />
+            <span>{t('ai.includePreview')}</span>
           </label>
         )}
         {config && (config.profiles?.length ?? 0) > 0 && (
@@ -692,13 +711,39 @@ function StorageSettingsCard(props) {
 export function PluginSettingsPage(props) {
   const { t, view } = props
   const [themePref, setThemePref] = useState(() => readThemePreference())
+  const [fontSource, setFontSource] = useState('cdn')
+  const [fontCssUrl, setFontCssUrl] = useState('')
+  const [fontNotice, setFontNotice] = useState(null)
 
   useEffect(() => onThemePreferenceStored(next => setThemePref(next)), [])
+
+  useEffect(() => {
+    let cancelled = false
+    void canvasApi.storageConfig().then(cfg => {
+      if (cancelled || !cfg) return
+      setFontSource(cfg.posterFontSource || 'cdn')
+      setFontCssUrl(cfg.posterFontCssUrl || '')
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
 
   const selectTheme = useCallback((next) => {
     storeThemePreference(next)
     setThemePref(next)
   }, [])
+
+  const saveFontPref = useCallback(async (patch) => {
+    setFontNotice(null)
+    try {
+      const updated = await canvasApi.saveStorageConfig(patch)
+      setFontSource(updated.posterFontSource || 'cdn')
+      setFontCssUrl(updated.posterFontCssUrl || '')
+      emitPosterFontSettingsChange(updated)
+      setFontNotice({ ok: true, text: t('settings.fontSaved') })
+    } catch (error) {
+      setFontNotice({ ok: false, text: error.message })
+    }
+  }, [t])
 
   if (view === 'summary') {
     return <span>{t('settings.summary')}</span>
@@ -734,6 +779,52 @@ export function PluginSettingsPage(props) {
             ))}
           </div>
         </div>
+
+        <div className="dxc-settings-row">
+          <span className="dxc-settings-label">{t('settings.posterFonts')}</span>
+          <div className="dxc-segmented" role="radiogroup" aria-label={t('settings.posterFonts')}>
+            {[
+              { id: 'cdn', label: t('settings.fontCdn') },
+              { id: 'local', label: t('settings.fontLocal') },
+              { id: 'custom', label: t('settings.fontCustom') },
+            ].map(opt => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={fontSource === opt.id}
+                className={`dxc-segmented-btn ${fontSource === opt.id ? 'dxc-segmented-btn--active' : ''}`}
+                onClick={() => void saveFontPref({ posterFontSource: opt.id })}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="dxc-settings-probe">{t('settings.posterFontsHint')}</div>
+        {fontSource === 'custom' && (
+          <div className="dxc-ai-row">
+            <input
+              className="dxc-input"
+              style={{ flex: '1 1 auto' }}
+              value={fontCssUrl}
+              placeholder={t('settings.fontCustomUrlPlaceholder')}
+              onChange={e => setFontCssUrl(e.target.value)}
+            />
+            <button
+              type="button"
+              className="dxc-button dxc-primary"
+              onClick={() => void saveFontPref({ posterFontSource: 'custom', posterFontCssUrl: fontCssUrl })}
+            >
+              {t('ai.cfgSave')}
+            </button>
+          </div>
+        )}
+        {fontNotice !== null && (
+          <div className={`dxc-settings-probe ${fontNotice.ok ? 'dxc-status-saved' : 'dxc-status-error'}`}>
+            {fontNotice.text}
+          </div>
+        )}
       </section>
 
       <StorageSettingsCard t={t} />
@@ -749,17 +840,18 @@ export function PluginSettingsPage(props) {
   )
 }
 
-const HIDDEN_BAR = { visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null }
+const HIDDEN_BAR = { visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null, maskContext: null }
 const MOTION_SETTLE_MS = 150
 const POLL_INTERVAL_MS = 60
 
 /** Floating capsule toolbar rendered above active Excalidraw selections. */
 export function SelectionFloatingBar(props) {
-  const { apiRef, t, onRedrawSelection, onSplitLayers, onOpenCustomLayers, onSendSelection } = props
+  const { apiRef, t, onRedrawSelection, onInpaintMask, onSplitLayers, onConvertToSvg, onOpenCustomLayers, onUpscaleImage, onSendSelection } = props
   const [bar, setBar] = useState(HIDDEN_BAR)
-  const [activeDrawer, setActiveDrawer] = useState(null) // null | 'redraw' | 'split'
+  const [activeDrawer, setActiveDrawer] = useState(null) // null | 'redraw' | 'split' | 'upscale'
   const [redrawPrompt, setRedrawPrompt] = useState('')
   const [anchorMode, setAnchorMode] = useState('beside')
+  const [fillClosedLoops, setFillClosedLoops] = useState(true)
   const [busy, setBusy] = useState(false)
   const prevSigRef = useRef('')
 
@@ -773,8 +865,11 @@ export function SelectionFloatingBar(props) {
     let lastCoordsKey = ''
 
     const commit = (next) => {
+      const maskSig = next.maskContext
+        ? `${next.maskContext.baseImageId}:${next.maskContext.maskElementIds.join(',')}`
+        : ''
       const sig = next.visible
-        ? `1:${next.x}:${next.y}:${next.placement}:${next.singleImageId}:${next.selectedIds.join(',')}`
+        ? `1:${next.x}:${next.y}:${next.placement}:${next.singleImageId}:${maskSig}:${next.selectedIds.join(',')}`
         : '0'
       if (sig === prevSigRef.current) return
       prevSigRef.current = sig
@@ -852,7 +947,9 @@ export function SelectionFloatingBar(props) {
     if (busy || redrawPrompt.trim() === '') return
     setBusy(true)
     try {
-      const ok = await onRedrawSelection(redrawPrompt.trim(), anchorMode, bar.selectedIds)
+      const ok = bar.maskContext && onInpaintMask
+        ? await onInpaintMask(redrawPrompt.trim(), anchorMode, bar.maskContext, fillClosedLoops)
+        : await onRedrawSelection(redrawPrompt.trim(), anchorMode, bar.selectedIds)
       if (ok) {
         setRedrawPrompt('')
         setActiveDrawer(null)
@@ -860,7 +957,18 @@ export function SelectionFloatingBar(props) {
     } finally {
       setBusy(false)
     }
-  }, [anchorMode, bar.selectedIds, busy, onRedrawSelection, redrawPrompt])
+  }, [anchorMode, bar.maskContext, bar.selectedIds, busy, fillClosedLoops, onInpaintMask, onRedrawSelection, redrawPrompt])
+
+  const submitUpscale = useCallback(async (tier) => {
+    if (busy || !bar.singleImageId || !onUpscaleImage) return
+    setBusy(true)
+    try {
+      const ok = await onUpscaleImage(bar.singleImageId, tier, anchorMode)
+      if (ok) setActiveDrawer(null)
+    } finally {
+      setBusy(false)
+    }
+  }, [anchorMode, bar.singleImageId, busy, onUpscaleImage])
 
   if (!bar.visible) return null
 
@@ -878,7 +986,7 @@ export function SelectionFloatingBar(props) {
           disabled={busy}
         >
           <SparklesIcon size={13} />
-          <span>{t('ai.redraw')}</span>
+          <span>{bar.maskContext ? t('ai.maskInpaint') : t('ai.redraw')}</span>
         </button>
         {bar.singleImageId !== null && (
           <button
@@ -889,6 +997,16 @@ export function SelectionFloatingBar(props) {
           >
             <LayersIcon size={13} />
             <span>{t('ai.splitLayers')}</span>
+          </button>
+        )}
+        {bar.singleImageId !== null && onUpscaleImage && (
+          <button
+            type="button"
+            className="dxc-capsule-btn"
+            onClick={() => setActiveDrawer(current => current === 'upscale' ? null : 'upscale')}
+            disabled={busy}
+          >
+            <span>{busy && activeDrawer === 'upscale' ? t('ai.upscaling') : t('ai.upscale')}</span>
           </button>
         )}
         <button
@@ -902,6 +1020,47 @@ export function SelectionFloatingBar(props) {
         </button>
       </div>
 
+      {activeDrawer === 'upscale' && bar.singleImageId !== null && (
+        <div className="dxc-ai-inline" style={{ width: '240px' }}>
+          <div className="dxc-ai-tabs">
+            <button
+              type="button"
+              className={`dxc-ai-tab ${anchorMode === 'beside' ? 'dxc-ai-tab--active' : ''}`}
+              onClick={() => setAnchorMode('beside')}
+            >
+              {t('ai.placeBeside')}
+            </button>
+            <button
+              type="button"
+              className={`dxc-ai-tab ${anchorMode === 'replace' ? 'dxc-ai-tab--active' : ''}`}
+              onClick={() => setAnchorMode('replace')}
+            >
+              {t('ai.placeReplace')}
+            </button>
+          </div>
+          <div className="dxc-ai-row" style={{ justifyContent: 'space-between' }}>
+            <button
+              type="button"
+              className="dxc-button"
+              style={{ flex: '1 1 0' }}
+              disabled={busy}
+              onClick={() => void submitUpscale('2K')}
+            >
+              {busy ? t('ai.upscaling') : t('ai.upscale2k')}
+            </button>
+            <button
+              type="button"
+              className="dxc-button dxc-primary"
+              style={{ flex: '1 1 0' }}
+              disabled={busy}
+              onClick={() => void submitUpscale('4K')}
+            >
+              {busy ? t('ai.upscaling') : t('ai.upscale4k')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeDrawer === 'split' && bar.singleImageId !== null && (
         <div className="dxc-ai-inline" style={{ width: '240px' }}>
           <button
@@ -912,6 +1071,22 @@ export function SelectionFloatingBar(props) {
           >
             {t('ai.splitAuto')}
           </button>
+          {onConvertToSvg && (
+            <button
+              type="button"
+              className="dxc-button"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true)
+                void Promise.resolve(onConvertToSvg(bar.singleImageId)).finally(() => {
+                  setBusy(false)
+                  setActiveDrawer(null)
+                })
+              }}
+            >
+              {busy ? t('ai.generating') : t('ai.convertToSvg')}
+            </button>
+          )}
           <button
             type="button"
             className="dxc-button"
@@ -930,7 +1105,7 @@ export function SelectionFloatingBar(props) {
             style={{ minHeight: '52px' }}
             value={redrawPrompt}
             autoFocus
-            placeholder={t('ai.redrawPlaceholder')}
+            placeholder={bar.maskContext ? t('ai.maskPlaceholder') : t('ai.redrawPlaceholder')}
             onChange={e => setRedrawPrompt(e.target.value)}
             onKeyDown={e => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -941,6 +1116,16 @@ export function SelectionFloatingBar(props) {
               }
             }}
           />
+          {bar.maskContext && (
+            <label className="dxc-ai-check">
+              <input
+                type="checkbox"
+                checked={fillClosedLoops}
+                onChange={e => setFillClosedLoops(e.target.checked)}
+              />
+              <span>{t('ai.fillClosedLoops')}</span>
+            </label>
+          )}
           <div className="dxc-ai-row" style={{ justifyContent: 'space-between' }}>
             <div className="dxc-ai-tabs">
               <button
@@ -964,7 +1149,7 @@ export function SelectionFloatingBar(props) {
               disabled={busy || redrawPrompt.trim() === ''}
               onClick={() => void submitRedraw()}
             >
-              {busy ? t('ai.generating') : t('ai.redraw')}
+              {busy ? t('ai.generating') : (bar.maskContext ? t('ai.maskInpaint') : t('ai.redraw'))}
             </button>
           </div>
         </div>

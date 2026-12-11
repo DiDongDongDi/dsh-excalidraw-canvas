@@ -43,7 +43,7 @@ test('the registered whenToUse matches the skill frontmatter', () => {
 })
 
 test('the skill names every generation mode so none is guessed', () => {
-  for (const mode of ['`single`', '`decompose`', '`segment`']) {
+  for (const mode of ['`single`', '`svg_layering`', '`inpaint`', '`upscale`', '`decompose`', '`segment`']) {
     assert.ok(SKILL.includes(mode), `SKILL.md must document ${mode}`)
   }
   // The decision table is the part that prevents picking decompose for a photo.

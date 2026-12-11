@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CaptureUpdateAction } from '@excalidraw/excalidraw'
-import { EyeIcon, EyeOffIcon, GripIcon, LayersIcon, LockIcon, UnlockIcon } from './icons.jsx'
+import { DownloadIcon, EyeIcon, EyeOffIcon, GripIcon, LayersIcon, LockIcon, UnlockIcon } from './icons.jsx'
 import { reorderFrameLayer, resolveActiveFrame, toggleLayerLock, toggleLayerVisibility } from './frame-layers.js'
 
 const POLL_MS = 80
@@ -62,6 +62,7 @@ function frameSignature(state) {
   const parts = [
     state.frame.id,
     state.frame.name,
+    state.frame.svgSource?.assetPath ?? '',
     state.frameSelected ? '1' : '0',
     state.selectedIds.join(','),
     state.layers.map(l => `${l.id}:${l.label}:${l.fileId ?? ''}:${l.hidden ? 1 : 0}:${l.locked ? 1 : 0}:${l.selected ? 1 : 0}`).join('|'),
@@ -74,7 +75,7 @@ function frameSignature(state) {
  * @param props - `{ apiRef, canvasRef, t }`.
  */
 export function FrameLayersPanel(props) {
-  const { apiRef, canvasRef, t } = props
+  const { apiRef, canvasRef, t, target = null, sessionId = undefined } = props
   const [active, setActive] = useState(null)
   const [portalHost, setPortalHost] = useState(null)
   const [drag, setDrag] = useState(null) // { id, fromIndex, overIndex } | null
@@ -157,6 +158,31 @@ export function FrameLayersPanel(props) {
       detachHost()
     }
   }, [detachHost, syncNow])
+
+  const downloadSourceSvg = useCallback(async () => {
+    const current = activeRef.current
+    const assetRef = current?.frame?.svgSource?.assetPath ?? current?.frame?.svgSource?.filename
+    if (!assetRef) return
+    try {
+      const params = new URLSearchParams({ ref: assetRef })
+      if (typeof sessionId === 'string' && sessionId !== '') params.set('session', sessionId)
+      if (typeof target?.path === 'string' && target.path !== '') params.set('path', target.path)
+      const res = await fetch(`plugins/dsh-excalidraw-canvas/api/asset-file?${params.toString()}`)
+      if (!res.ok) return
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const safeName = String(current.frame.name || 'layered-poster').replace(/[\\/:*?"<>|]/g, '_').trim() || 'layered-poster'
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${safeName}.svg`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+    } catch {
+      // Download is best-effort.
+    }
+  }, [sessionId, target])
 
   const selectFrame = useCallback(() => {
     const api = apiRef.current
@@ -286,16 +312,30 @@ export function FrameLayersPanel(props) {
       onMouseDown={e => e.stopPropagation()}
       onWheel={e => e.stopPropagation()}
     >
-      <button
-        type="button"
-        className={`dxc-frame-layers-head ${active.frameSelected ? 'dxc-frame-layers-head--active' : ''}`}
-        title={t('layers.selectFrame')}
-        onClick={selectFrame}
-      >
-        <LayersIcon size={12} />
-        <span className="dxc-frame-layers-title">{active.frame.name}</span>
-        <span className="dxc-frame-layers-count">{active.layers.length}</span>
-      </button>
+      <div className="dxc-frame-layers-head-row">
+        <button
+          type="button"
+          className={`dxc-frame-layers-head ${active.frameSelected ? 'dxc-frame-layers-head--active' : ''}`}
+          title={t('layers.selectFrame')}
+          onClick={selectFrame}
+        >
+          <LayersIcon size={12} />
+          <span className="dxc-frame-layers-title">{active.frame.name}</span>
+          <span className="dxc-frame-layers-count">{active.layers.length}</span>
+        </button>
+        {active.frame.svgSource?.assetPath && (
+          <button
+            type="button"
+            className="dxc-frame-svg-btn"
+            title={t('layers.downloadSvg')}
+            aria-label={t('layers.downloadSvg')}
+            onClick={() => void downloadSourceSvg()}
+          >
+            <DownloadIcon size={11} />
+            <span>SVG</span>
+          </button>
+        )}
+      </div>
 
       {active.layers.length === 0 ? (
         <div className="dxc-frame-layers-empty">{t('layers.empty')}</div>

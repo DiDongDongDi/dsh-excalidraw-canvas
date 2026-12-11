@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path'
 export const STORAGE_MODES = ['sidecar', 'inline']
 export const IMAGE_COMPRESSIONS = ['lossless', 'webp']
 export const MAX_IMAGE_DIMENSIONS = [0, 2048, 1600]
+export const POSTER_FONT_SOURCES = ['cdn', 'local', 'custom']
 
 export const DEFAULT_STORAGE_SETTINGS = Object.freeze({
   version: 1,
@@ -27,6 +28,8 @@ export const DEFAULT_STORAGE_SETTINGS = Object.freeze({
   imageCompression: 'lossless',
   webpQuality: 0.9,
   maxImageDimension: 0,
+  posterFontSource: 'cdn',
+  posterFontCssUrl: '',
 })
 
 /** Resolve `$DSH_HOME/excalidraw-canvas/storage-settings.json`. */
@@ -35,6 +38,19 @@ export function storageSettingsPath(env = process.env) {
     ? env.DSH_HOME.trim()
     : join(homedir(), '.dsh')
   return join(home, 'excalidraw-canvas', 'storage-settings.json')
+}
+
+function sanitizeHttpUrl(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString()
+  } catch {
+    // Reject malformed URLs.
+  }
+  return ''
 }
 
 /** Normalize raw persisted or incoming storage settings. */
@@ -53,6 +69,8 @@ export function normalizeStorageSettings(raw = {}, base = DEFAULT_STORAGE_SETTIN
         merged.maxImageDimension = d === 0 ? 0 : Math.min(8192, Math.max(256, d))
       }
     }
+    if (POSTER_FONT_SOURCES.includes(raw.posterFontSource)) merged.posterFontSource = raw.posterFontSource
+    if (raw.posterFontCssUrl !== undefined) merged.posterFontCssUrl = sanitizeHttpUrl(raw.posterFontCssUrl)
   }
   return {
     version: 1,
@@ -60,6 +78,8 @@ export function normalizeStorageSettings(raw = {}, base = DEFAULT_STORAGE_SETTIN
     imageCompression: merged.imageCompression,
     webpQuality: merged.webpQuality,
     maxImageDimension: merged.maxImageDimension,
+    posterFontSource: merged.posterFontSource,
+    posterFontCssUrl: merged.posterFontCssUrl,
   }
 }
 

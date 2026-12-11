@@ -217,24 +217,16 @@ Excalidraw scenes on the Host, supporting **8 major Mermaid diagram types**:
 Unsupported types (such as `pie` or `journey`) are refused by name with a clear
 error. No heavy Mermaid renderer is bundled (~3.4 MiB saved).
 
-## AI images and layer decomposition
+## AI images, Layered SVG, Hard Mask Inpainting & Upscale
 
-The panel's AI entry point runs through a pluggable **Image Backend** (Gemini Nano Banana, an OpenAI-compatible
-endpoint, or a local CLI), exposed as `excalidraw_generate_image`.
+The panel's AI entry point runs through a pluggable **Image Backend** (Gemini Nano Banana 3, an OpenAI-compatible
+endpoint, or a local CLI), exposed as `excalidraw_generate_image` (and driven from both Canvas UI controls and `/excalidraw-design` natural language):
 
-**Split layers with `mode: "decompose"`.** Gemini Nano Banana 3 returns 3-6 *registered* full-canvas layers from
-one request (layer 1 is the opaque plate, the rest are native RGBA). One request per layer makes every call
-re-imagine the composition; measured on a real photo, the subject came back about three times too large and the
-layers no longer stacked back into the source. `decompose` sends the model's own two clauses
-(`EXACT original pixel coordinates and scale`, `do not re-center, enlarge, or crop`), plus `thinking_level`
-(default `high`) and the source `aspectRatio`. Decomposition takes minutes, so the Host budgets 300 s or more.
-
-**Use `mode: "segment"` for foreground objects, not `decompose`.** Decomposition re-imagines every layer: measured on a
-cafe photo, the table came back rotated and about 1.45x too tall, so the stack no longer reproduced the source.
-Object segmentation keeps the source pixels and carries "original canvas position, scale, lighting, and edge detail"
-in its instruction, so the cutouts stack back exactly — with finer foliage, hair and glass edges. Faithful recipe:
-`decompose` for the plate, then one `segment` call per foreground object. Layers at 2K are ~9 MB each, and four of
-them make the open panel refuse the placement; keep the model default size for the Canvas and 2K/4K for `exportDir`.
+- **Layered SVG with editable text (`mode: "svg_layering"`):** calls Gemini Nano Banana 3 `SVG_LAYERING` (with automatic `v1beta/interactions` fallback) and parses the returned SVG in pure Node.js into a single hybrid **Layer Frame** — embedded `<image>` plates go to `.excalidraw-assets/`, adjacent non-text vector shapes are coalesced in z-order into transparent `<svg>` slices preserving `<defs>`, and every `<text>`/`<tspan>` becomes a native double-click-editable Excalidraw text element. The untouched raw `.svg` stays downloadable in one click from the Frame Layers panel header (for Figma/Illustrator). Optional on-demand segmented CJK web poster fonts (`Public CDN` / `Local` / `Custom CSS`) are configurable in official DSH Plugin Settings.
+- **Hard Mask Inpainting (`mode: "inpaint"`):** draw brush strokes (`freedraw`) or shapes directly over any Canvas image, select them together (or select their Frame), and the Selection Capsule automatically switches to **Mask Inpaint** — closed/near-closed brush loops fill their interior automatically, rasterize into a pixel-locked binary PNG mask, and edit strictly inside the mask via `base_image` + `mask`.
+- **2K / 4K Image Upscale (`mode: "upscale"`):** upsamples any selected Canvas image to `2K` or `4K` while keeping the original asset untouched in `.excalidraw-assets/`.
+- **Native Transparent RGBA (`transparent: true`):** sends official `imageConfig.background = "transparent"` on Gemini Nano Banana 3 for reliable transparent foreground layers.
+- **Layer Decomposition (`mode: "decompose"`) & Object Segmentation (`mode: "segment"`):** Gemini Nano Banana 3 returns 3–6 *registered* full-canvas layers from one request (`decompose`), or extracts individual foreground objects at their exact original position, scale, lighting, and edge detail (`segment`, the reliable choice for real photographs — measured on a cafe photo, `decompose` rotated and enlarged the table ~1.45×, while `segment` stacked back pixel-for-pixel). Faithful recipe: opaque plate first, then one `segment` call per foreground object. Keep default size for Canvas placement (2K layers are ~9 MB each) and reserve 2K/4K for `exportDir`.
 
 ## Limits
 

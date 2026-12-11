@@ -5687,9 +5687,22 @@ export function rerouteArrows(elements) {
  * @param frames - optional `{ id, name, x, y, width, height }`.
  * @returns live elements (each frame's children in z-order, followed by the frame).
  */
+export { normalizeFrameChildrenOrder } from './frame-layers.js'
+
 export function imageElements(placements, frames = []) {
-  const { frameSkeletons, imageSkeletons } = imageSkeletonPlan(placements, frames)
-  if (frameSkeletons.length === 0) return materialize(imageSkeletons)
+  const placementList = Array.isArray(placements) ? placements : []
+  const centerTargets = new Map()
+  const rightTargets = new Map()
+  for (const placement of placementList) {
+    if (placement?.type !== 'text' || !Number.isFinite(placement.anchorX)) continue
+    if (placement.textAlign === 'center') centerTargets.set(placement.id, placement.anchorX)
+    else if (placement.textAlign === 'right') rightTargets.set(placement.id, placement.anchorX)
+  }
+
+  const { frameSkeletons, imageSkeletons } = imageSkeletonPlan(placementList, frames)
+  if (frameSkeletons.length === 0) {
+    return materialize(imageSkeletons, centerTargets.size > 0 ? centerTargets : null, rightTargets.size > 0 ? rightTargets : null)
+  }
 
   const byId = new Map(imageSkeletons.map(img => [img.id, img]))
   const emitted = new Set()
@@ -5707,5 +5720,5 @@ export function imageElements(placements, frames = []) {
   for (const img of imageSkeletons) {
     if (!emitted.has(img.id)) ordered.push(img)
   }
-  return materialize(ordered)
+  return materialize(ordered, centerTargets.size > 0 ? centerTargets : null, rightTargets.size > 0 ? rightTargets : null)
 }

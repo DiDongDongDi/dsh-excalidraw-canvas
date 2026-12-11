@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { apply } from '../index.js'
+import { blankPng } from '../src/host/excalidraw-image.js'
+import { gcSidecarAssets, readSidecarAsset } from '../src/host/asset-store.js'
+import { DECOMPOSE_MODEL } from '../src/host/image-generator.js'
+
+const SAMPLE_PNG = blankPng()
+const SAMPLE_SVG = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000">
+  <defs>
+    <linearGradient id="heroBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff4d4f"/>
+      <stop offset="100%" stop-color="#cf1322"/>
+    </linearGradient>
+  </defs>
+  <image id="photo-plate" x="0" y="0" width="800" height="1000" href="data:image/png;base64,${SAMPLE_PNG.toString('base64')}" />
+  <rect id="banner-pill" x="80" y="100" width="640" height="160" rx="24" fill="url(#heroBg)" />
+  <text id="main-title" x="400" y="190" text-anchor="middle" font-family="PingFang SC, sans-serif" font-weight="bold" font-size="56" fill="#ffffff">双十二超级大促</text>
+  <text id="sub-copy" x="400" y="920" text-anchor="middle" font-family="Noto Serif SC, serif" font-size="24" fill="#fff1f0">限时直降 · 满 300 减 50</text>
+</svg>`
+
+async function startStub(handler) {
+  const requests = []
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const raw = Buffer.concat(chunks).toString('utf8')
+    let body = null
+    try { body = JSON.parse(raw) } catch { /* ignore */ }
+    const entry = { method: req.method, url: req.url, headers: req.headers, body }
+    requests.push(entry)
+    await handler(entry, res)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1beta`,
+    requests,
+    close: () => new Promise(resolve => server.close(resolve)),
+  }
+}
+
+async function bootHarness(workspace) {
+  const tools = new Map()
+  const routes = new Map()
+  await apply({
+    get: name => (name === 'workingDirectory' ? { defaultDirectory: workspace, get: () => workspace } : undefined),
+    effect: fn => fn?.(),
+    inject() {},
+    tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+    webServer: { register: route => { routes.set(route.path, route); return () => {} } },
+  }, { directory: 'excalidraw', openOnDraw: false, applyTimeoutMs: 4000, exportTimeoutMs: 10000 })
+  return { tools, routes }
+}
+
+async function postRoute(routes, path, body) {
+  const route = routes.get(path)
+  assert.ok(route, `route ${path} must exist`)
+  let status = 0
+  let raw = ''
+  await route.handler(
+    {
+      method: 'POST',
+      url: path,
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify(body), 'utf8')
+      },
+    },
+    {
+      writeHead(code) { status = code },
+      end(buf) { raw = buf ? Buffer.from(buf).toString('utf8') : '' },
+    },
+  )
+  return { status, body: raw ? JSON.parse(raw) : {} }
+}
+
+test('excalidraw_generate_image mode="svg_layering" builds editable hybrid Layer Frame, preserves raw .svg from GC, and honors includePreview', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dxc-svg-ws-'))
+  const dshHome = await mkdtemp(join(tmpdir(), 'dxc-svg-home-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    await rm(workspace, { recursive: true, force: true })
+    await rm(dshHome, { recursive: true, force: true })
+  })
+
+  const stub = await startStub((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [
+            { inlineData: { mimeType: 'image/svg+xml', data: Buffer.from(SAMPLE_SVG, 'utf8').toString('base64') } },
+            { inlineData: { mimeType: 'image/png', data: SAMPLE_PNG.toString('base64') } },
+          ],
+        },
+      }],
+    }))
+  })
+  t.after(() => stub.close())
+
+  const { tools, routes } = await bootHarness(workspace)
+  await postRoute(routes, '/plugins/dsh-excalidraw-canvas/api/image-config', {
+    provider: 'gemini',
+    baseUrl: stub.baseUrl,
+    model: DECOMPOSE_MODEL,
+    apiKey: 'svg-key',
+  })
+
+  const gen = tools.get('excalidraw_generate_image')
+  const res = await gen.execute({
+    name: 'promo-poster',
+    mode: 'svg_layering',
+    prompt: '双十二促销海报',
+    aspectRatio: '4:5',
+  }, {})
+
+  assert.equal(res.applied, true, res.summary)
+  assert.equal(stub.requests.length, 1)
+  assert.equal(stub.requests[0].body.generationConfig.imageConfig.task, 'SVG_LAYERING')
+  assert.equal(stub.requests[0].body.generationConfig.imageConfig.aspectRatio, '4:5')
+
+  const canvasDir = join(workspace, 'excalidraw')
+  const docPath = join(canvasDir, 'promo-poster.excalidraw')
+  const doc = JSON.parse(await readFile(docPath, 'utf8'))
+
+  const frameIdx = doc.elements.findIndex(el => el.type === 'frame' && !el.isDeleted)
+  assert.ok(frameIdx > 0, 'frame must follow its children in canonical [...children, frame] order')
+  const frame = doc.elements[frameIdx]
+  const children = doc.elements.filter(el => el.frameId === frame.id && !el.isDeleted)
+  // 4 children: raster plate + vector slice + main-title text + sub-copy text (NO preview PNG by default)
+  assert.equal(children.length, 4)
+  assert.equal(doc.elements.filter(el => !el.isDeleted).length, 5)
+
+  const textEls = children.filter(el => el.type === 'text')
+  assert.equal(textEls.length, 2)
+  assert.equal(textEls[0].text, '双十二超级大促')
+  assert.equal(textEls[0].fontFamily, 7)
+  assert.equal(textEls[1].text, '限时直降 · 满 300 减 50')
+  assert.equal(textEls[1].fontFamily, 9)
+
+  // Raw .svg is persisted in sidecar assets and linked via frame.customData.dshSvgSource.
+  const svgRef = frame.customData?.dshSvgSource?.assetPath
+  assert.ok(svgRef && svgRef.endsWith('.svg'), `expected .svg sidecar ref, got ${svgRef}`)
+  const storedRaw = await readSidecarAsset(canvasDir, svgRef)
+  assert.ok(storedRaw && storedRaw.buffer.toString('utf8').includes('双十二超级大促'))
+
+  // Force GC must keep the raw .svg while the Layer Frame is live on the Canvas.
+  const gc = await gcSidecarAssets(canvasDir, [docPath], async p => JSON.parse(await readFile(p, 'utf8')), { force: true })
+  assert.equal(gc.removedAssets, 0)
+  const stillThere = await readSidecarAsset(canvasDir, svgRef)
+  assert.ok(stillThere, 'raw .svg must survive force GC while referenced by Layer Frame')
+
+  // Second call with includePreview: true places the flattened PNG preview beside the Frame.
+  const resWithPreview = await postRoute(routes, '/plugins/dsh-excalidraw-canvas/api/generate', {
+    name: 'promo-with-preview',
+    mode: 'svg_layering',
+    prompt: '双十二预览版',
+    includePreview: true,
+  })
+  assert.equal(resWithPreview.status, 200)
+  assert.equal(resWithPreview.body.applied, true)
+  const previewDoc = JSON.parse(await readFile(join(canvasDir, 'promo-with-preview.excalidraw'), 'utf8'))
+  const previewFrame = previewDoc.elements.find(el => el.type === 'frame')
+  const previewImg = previewDoc.elements.find(el => el.type === 'image' && !el.frameId)
+  assert.ok(previewImg, 'flattened preview PNG must be placed beside the Layer Frame when includePreview=true')
+  assert.ok(previewImg.x > previewFrame.x + previewFrame.width)
+})

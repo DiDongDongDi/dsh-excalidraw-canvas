@@ -195,33 +195,18 @@ groups: [
 
 不支持的类型（如 `pie`、`journey`）会明确报错说明原因；无需打包 3.4 MiB 的 Mermaid 渲染器。
 
-## AI 生图与图层分解
+## AI 生图、分层 SVG、硬遮罩局部重绘与高清放大
 
-面板里的 AI 入口走可插拔 **Image Backend**（Gemini Nano Banana / OpenAI 兼容 / 本地 CLI），工具是 `excalidraw_generate_image`。
+面板里的 AI 入口走可插拔 **Image Backend**（Gemini Nano Banana 3 / OpenAI 兼容 / 本地 CLI），统一暴露为 `excalidraw_generate_image`（同时支持画布 UI 按钮与 `/excalidraw-design` 自然语言触发）：
 
-**分层用 `mode: "decompose"`。** Gemini Nano Banana 3 支持在一次请求里把一张图拆成 3–6 张**已配准的全画幅图层**（第 1 张是不透明底图，其余是原生 RGBA）。逐层各发一次请求会让每次调用都重新构图——实测人物被放大到原图的约 3 倍，叠回去就对不上。`decompose` 会把官方要求的两句硬约束（`EXACT original pixel coordinates and scale`、`do not re-center, enlarge, or crop`）写进指令，并带 `thinking_level`（默认 `high`）与源图 `aspectRatio`。
-
-```jsonc
-{
-  "mode": "decompose",
-  "reference": { "elementId": "image-abe2669c" },
-  "placement": "frames",
-  "includeOriginal": true,
-  "includeComposite": true,
-  "items": [
-    { "layerId": "L1", "role": "background", "label": "背景板",
-      "description": "the clean, fully inpainted cafe facade and street with everyone removed" },
-    { "layerId": "L2", "role": "midground", "label": "树木与街景",
-      "description": "the tree, bicycles and potted plants on a transparent background" }
-  ]
-}
-```
-
-`items` 的第 1 项对应不透明底图，其余按远到近排；`thinkingLevel` 和 `imageSize`（`1K`/`2K`/`4K`）只在 `decompose` 下生效。分解属于多分钟级请求，宿主侧超时按官方建议取 300 秒以上。
-
-**前景物体要用 `mode: "segment"`，而不是 `decompose`。** 分解会重画每一层：实测一张咖啡馆照片里，桌子被画成旋转且高了约 1.45 倍，叠回去就对不上原图。分割（object segmentation）保留原像素，指令里带「original canvas position, scale, lighting, and edge detail」，所以能精确叠回底板，头发、树叶、玻璃边缘也更准。
+- **文字可编辑的分层海报（Layered SVG，`mode: "svg_layering"`）**：调用 Gemini Nano Banana 3 的 `SVG_LAYERING` 能力（优先 `:generateContent`、失败自动回退 `v1beta/interactions`），由纯 Node 解析器拆解为单个混合 **Layer Frame**——`<image>` 底图存入 `.excalidraw-assets/`，相邻矢量图形按 Z 轴三明治合并并保留 `<defs>` 渐变/滤镜，所有 `<text>`/`<tspan>` 转为**可直接双击修改的原生 Excalidraw 文本**；原始未改动 `.svg` 保留在外置资产目录，图层面板头部支持一键「下载原 `.svg`」（可直接导入 Figma / Illustrator）。官方插件设置内置「在线海报字体」（默认按需加载中文网字计划分片字体，单张海报约 20–50 KB，支持切换仅本地或自定义 CSS，离线静默回退）。
+- **硬遮罩局部重绘（Hard Mask Inpainting，`mode: "inpaint"`）**：直接在画布图片上用画笔圈选/涂抹或画几何形状，一起选中（或选中所在 Frame）后选区悬浮条会自动切换为「局部遮罩重绘」；闭合/近似闭合画笔默认自动填充内部并外扩描边，栅格化为与原图等分辨率的严格二值黑白 PNG 遮罩，遮罩外像素严格锁死不动，`replace` 模式自动清理临时笔迹（支持 `Cmd+Z` 撤销）。
+- **高清放大（Image Upscale，`mode: "upscale"`）**：支持单图一键 `2K` / `4K` 无损构图放大，`.excalidraw-assets/` 中的无损原图保持不动。
+- **原生透明底 RGBA（`transparent: true`）**：Gemini 通道原生传递 `imageConfig.background = "transparent"`，显著提升透明贴纸与素材抠图质量。
+- **图层分解（`mode: "decompose"`）与前景物体分割（`mode: "segment"`）**：`decompose` 一次请求返回 3–6 张全画幅已配准图层（第 1 张为不透明底板，其余为透明前景）；对真实照片前景建议使用 `segment` 保留原像素位置与比例（实测咖啡馆照片里 `decompose` 会将桌子旋转放大约 1.45 倍，而 `segment` 可精确叠回底板）。可靠配方：先出底板，再对每个前景物体调用 `segment`。画布放置建议用默认尺寸（2K 图层每张约 9 MB），2K/4K 留给 `exportDir`。
 
 ```jsonc
+// 示例：mode: "decompose"（一次请求拆 3–6 层）或 mode: "segment"（逐前景物体原位分割）
 {
   "mode": "segment",
   "reference": { "elementId": "image-abe2669c" },
@@ -231,8 +216,6 @@ groups: [
   ]
 }
 ```
-
-可靠的配方：`decompose` 只出底板，然后每个前景物体各调一次 `segment`。注意 2K 图层每张约 9 MB，4 张（约 36 MB）会让打开的面板拒收 placement——画布放置建议用默认尺寸，2K/4K 留给 `exportDir`。
 
 ## 已知限制
 

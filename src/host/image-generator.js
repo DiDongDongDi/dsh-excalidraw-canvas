@@ -73,9 +73,14 @@ async function generateWithGemini({ backend, item, references, timeoutMs }) {
     : item.prompt
   parts.push({ text: promptText })
 
+  const imageConfig = {
+    ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
+    ...(item.transparent === true ? { background: 'transparent' } : {}),
+    ...(typeof item.imageSize === 'string' && item.imageSize !== '' ? { imageSize: item.imageSize } : {}),
+  }
   const generationConfig = {
     responseModalities: ['IMAGE'],
-    ...(item.aspectRatio ? { imageConfig: { aspectRatio: item.aspectRatio } } : {}),
+    ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
   }
 
   const res = await fetchWithTimeout(url, {
@@ -547,6 +552,406 @@ export async function segmentImage({ backend, description, references = [], aspe
     return { ok: false, status: 200, rateLimited: false, error: 'The segmentation response contained no image.' }
   }
   return { ok: true, bytes: images[0].bytes, mimeType: images[0].mimeType, provider: backend.provider, model: DECOMPOSE_MODEL }
+}
+
+/** Resolve the Gemini Nano Banana 3 model id from active backend config. */
+export function resolveNanoBananaModel(backend) {
+  const configured = String(backend?.model ?? '').trim()
+  if (/nano-banana-3|gemini-3/i.test(configured)) return configured
+  return DECOMPOSE_MODEL
+}
+
+/** Collect all inline data parts (and text parts) from a `:generateContent` response. */
+function partsFromGenerateContent(payload) {
+  const candidateParts = payload?.candidates?.[0]?.content?.parts ?? []
+  const media = []
+  const texts = []
+  for (const part of candidateParts) {
+    const inline = part?.inlineData ?? part?.inline_data
+    if (inline && typeof inline.data === 'string' && inline.data !== '') {
+      const bytes = Buffer.from(inline.data, 'base64')
+      const mimeType = inline.mimeType ?? inline.mime_type ?? sniffRasterMime(bytes) ?? 'application/octet-stream'
+      media.push({ bytes, mimeType })
+    } else if (typeof part?.text === 'string' && part.text.trim() !== '') {
+      texts.push(part.text)
+    }
+  }
+  return { media, texts }
+}
+
+/** Collect all text parts of an Interactions response. */
+function textsFromInteraction(payload) {
+  const texts = []
+  for (const step of payload?.steps ?? []) {
+    if (step?.type !== 'model_output') continue
+    for (const part of step?.content ?? []) {
+      if (part?.type === 'text' && typeof part?.text === 'string' && part.text.trim() !== '') {
+        texts.push(part.text)
+      }
+    }
+  }
+  return texts
+}
+
+/** Shared `v1beta/interactions` POST helper with `Api-Revision` header & error normalization. */
+async function postInteractions({ backend, model, input, generationConfig, responseFormat, timeoutMs }) {
+  const base = backend.baseUrl.replace(/\/+$/, '')
+  let res
+  try {
+    res = await fetchWithTimeout(`${base}/interactions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': backend.apiKey,
+        'Api-Revision': INTERACTIONS_REVISION,
+      },
+      body: JSON.stringify({
+        model,
+        input,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+        ...(responseFormat ? { response_format: responseFormat } : {}),
+      }),
+    }, timeoutMs)
+  } catch (error) {
+    return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
+  }
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300)
+    return {
+      ok: false,
+      status: res.status,
+      rateLimited: isRateLimitStatus(res.status),
+      error: `Gemini Interactions HTTP ${res.status}${detail ? `: ${detail}` : ''}`,
+    }
+  }
+  return { ok: true, transport: 'interactions', payload: await res.json() }
+}
+
+/** Whether a `:generateContent` 400/404 response indicates an unsupported `task` / endpoint shape. */
+function isUnsupportedTaskFallback(status, detail) {
+  if (status === 404) return true
+  if (status !== 400) return false
+  return /\btask\b|imageConfig|image_config|unknown\s+name|unknown\s+field|unsupported|unrecognized/i.test(detail)
+}
+
+/**
+ * Shared Gemini Nano Banana 3 task transport: calls `:generateContent` first
+ * (for broad compatibility with official endpoints and Gemini relays) and
+ * falls back once to `v1beta/interactions` if `:generateContent` rejects the
+ * task/imageConfig field with HTTP 400 or 404.
+ */
+async function postGeminiTaskWithFallback({
+  backend,
+  model,
+  contentsParts,
+  imageConfig,
+  responseModalities = ['IMAGE'],
+  interactionInput,
+  interactionConfig,
+  interactionResponseFormat,
+  timeoutMs,
+}) {
+  const base = backend.baseUrl.replace(/\/+$/, '')
+  const url = `${base}/models/${encodeURIComponent(model)}:generateContent`
+  let res
+  try {
+    res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': backend.apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: contentsParts }],
+        generationConfig: {
+          responseModalities,
+          ...(imageConfig && Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
+        },
+      }),
+    }, timeoutMs)
+  } catch (error) {
+    return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
+  }
+
+  if (res.ok) {
+    const payload = await res.json()
+    return { ok: true, transport: 'generateContent', payload }
+  }
+
+  const primaryDetail = (await res.text().catch(() => '')).slice(0, 300)
+  const shouldFallback = Array.isArray(interactionInput) && isUnsupportedTaskFallback(res.status, primaryDetail)
+  if (!shouldFallback) {
+    return {
+      ok: false,
+      status: res.status,
+      rateLimited: isRateLimitStatus(res.status),
+      error: `Gemini HTTP ${res.status}${primaryDetail ? `: ${primaryDetail}` : ''}`,
+    }
+  }
+
+  return postInteractions({
+    backend,
+    model,
+    input: interactionInput,
+    generationConfig: interactionConfig,
+    responseFormat: interactionResponseFormat,
+    timeoutMs,
+  })
+}
+
+/**
+ * Generate or convert a poster / graphic design into a structured Layered SVG
+ * (`image/svg+xml` with live `<text>` elements + optional flattened preview PNG)
+ * via Gemini Nano Banana 3 (`task: "SVG_LAYERING"` with automatic
+ * `v1beta/interactions` fallback).
+ * @param options - `{ backend, prompt, references?, aspectRatio?, imageSize?, timeoutMs? }`.
+ */
+export async function generateLayeredSvg({
+  backend,
+  prompt,
+  references = [],
+  aspectRatio,
+  imageSize = '2K',
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  if (backend?.provider !== 'gemini') {
+    return {
+      ok: false,
+      status: 400,
+      rateLimited: false,
+      error: `Layered SVG generation needs a Gemini Nano Banana 3 Image Backend; the active one is "${backend?.provider}".`,
+    }
+  }
+  const textPrompt = typeof prompt === 'string' && prompt.trim() !== ''
+    ? prompt.trim()
+    : 'Convert this design into a clean structured layered SVG with editable <text> elements and grouped visual layers.'
+
+  const model = resolveNanoBananaModel(backend)
+  const contentsParts = []
+  const interactionInput = []
+  for (const ref of references) {
+    const mime = ref.mimeType || 'image/png'
+    const data = Buffer.from(ref.bytes).toString('base64')
+    contentsParts.push({ inlineData: { mimeType: mime, data } })
+    interactionInput.push({ type: 'image', mime_type: mime, data })
+  }
+  contentsParts.push({ text: textPrompt })
+  interactionInput.push({ type: 'text', text: textPrompt })
+
+  const imageConfig = {
+    task: 'SVG_LAYERING',
+    ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspectRatio } : {}),
+    ...(typeof imageSize === 'string' && imageSize !== '' ? { imageSize } : {}),
+  }
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 180_000) : 180_000
+  const outcome = await postGeminiTaskWithFallback({
+    backend,
+    model,
+    contentsParts,
+    imageConfig,
+    responseModalities: ['TEXT', 'IMAGE'],
+    interactionInput,
+    interactionConfig: {
+      image_config: {
+        task: 'svg_layering',
+        ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
+        ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
+      },
+    },
+    interactionResponseFormat: {
+      type: 'image',
+      mime_type: 'image/svg+xml',
+      ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
+      ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
+    },
+    timeoutMs: budget,
+  })
+  if (!outcome.ok) return outcome
+
+  const extracted = outcome.transport === 'interactions'
+    ? { media: imagesFromInteraction(outcome.payload), texts: textsFromInteraction(outcome.payload) }
+    : partsFromGenerateContent(outcome.payload)
+  const { media, texts } = extracted
+
+  let svgBytes = null
+  let previewBytes = null
+  let previewMimeType = 'image/png'
+
+  for (const part of media) {
+    const mime = String(part.mimeType ?? '').toLowerCase()
+    const head = part.bytes.subarray(0, 256).toString('utf8').trimStart()
+    if (svgBytes === null && (mime.includes('svg') || head.startsWith('<svg') || head.startsWith('<?xml'))) {
+      svgBytes = part.bytes
+    } else if (previewBytes === null && (mime.startsWith('image/') && !mime.includes('svg'))) {
+      previewBytes = part.bytes
+      previewMimeType = part.mimeType || sniffRasterMime(part.bytes) || 'image/png'
+    }
+  }
+
+  // Defensive fallback: some relays return `<svg ...>...</svg>` inside a text part.
+  if (svgBytes === null) {
+    for (const chunk of texts) {
+      const match = /<svg[\s\S]*?<\/svg>/i.exec(chunk)
+      if (match) {
+        svgBytes = Buffer.from(match[0], 'utf8')
+        break
+      }
+    }
+  }
+
+  if (svgBytes === null) {
+    return { ok: false, status: 200, rateLimited: false, error: 'The Layered SVG response contained no image/svg+xml output.' }
+  }
+
+  return {
+    ok: true,
+    svgBytes,
+    previewBytes,
+    previewMimeType,
+    provider: 'gemini',
+    model,
+  }
+}
+
+/**
+ * Pixel-locked Hard Mask Inpainting via Gemini Nano Banana 3 `v1beta/interactions`.
+ *
+ * Submits the base image (`reference_type: "base_image"`) together with a
+ * pixel-aligned lossless binary mask (`reference_type: "mask"`, white = edit,
+ * black = strictly preserve) so pixels outside the mask stay untouched.
+ *
+ * @param options - `{ backend, baseImage, maskImage, prompt, aspectRatio?, imageSize?, timeoutMs? }`.
+ */
+export async function inpaintWithMask({
+  backend,
+  baseImage,
+  maskImage,
+  prompt,
+  aspectRatio,
+  imageSize,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  if (backend?.provider !== 'gemini') {
+    return {
+      ok: false,
+      status: 400,
+      rateLimited: false,
+      error: `Hard mask inpainting needs a Gemini Nano Banana 3 Image Backend; the active one is "${backend?.provider}".`,
+    }
+  }
+  if (!baseImage?.bytes) {
+    return { ok: false, status: 400, rateLimited: false, error: 'Hard mask inpainting needs a base reference image.' }
+  }
+  if (!maskImage?.bytes) {
+    return { ok: false, status: 400, rateLimited: false, error: 'Hard mask inpainting needs a binary mask PNG.' }
+  }
+  const instruction = String(prompt ?? '').trim()
+  if (instruction === '') {
+    return { ok: false, status: 400, rateLimited: false, error: 'Hard mask inpainting needs a prompt describing what to edit inside the mask.' }
+  }
+
+  const model = resolveNanoBananaModel(backend)
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 120_000) : 120_000
+
+  const outcome = await postInteractions({
+    backend,
+    model,
+    input: [
+      {
+        type: 'image',
+        mime_type: baseImage.mimeType || 'image/png',
+        data: Buffer.from(baseImage.bytes).toString('base64'),
+        annotations: [{ type: 'image_metadata', reference_type: 'base_image' }],
+      },
+      {
+        type: 'image',
+        mime_type: maskImage.mimeType || 'image/png',
+        data: Buffer.from(maskImage.bytes).toString('base64'),
+        annotations: [{ type: 'image_metadata', reference_type: 'mask' }],
+      },
+      { type: 'text', text: instruction },
+    ],
+    responseFormat: {
+      type: 'image',
+      mime_type: 'image/png',
+      ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
+      ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
+    },
+    timeoutMs: budget,
+  })
+  if (!outcome.ok) return outcome
+
+  const images = imagesFromInteraction(outcome.payload)
+  if (images.length === 0) {
+    return { ok: false, status: 200, rateLimited: false, error: 'The inpaint response contained no image.' }
+  }
+  return {
+    ok: true,
+    bytes: images[0].bytes,
+    mimeType: images[0].mimeType || sniffRasterMime(images[0].bytes) || 'image/png',
+    provider: 'gemini',
+    model,
+  }
+}
+
+/**
+ * Upsample a Canvas image to 2K or 4K resolution using Gemini Nano Banana 3
+ * (`task: "UPSCALE"` with automatic `v1beta/interactions` fallback).
+ * @param options - `{ backend, reference, imageSize?, prompt?, timeoutMs? }`.
+ */
+export async function upscaleImage({ backend, reference, imageSize = '4K', prompt, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  if (backend?.provider !== 'gemini') {
+    return {
+      ok: false,
+      status: 400,
+      rateLimited: false,
+      error: `Image upscale needs a Gemini Nano Banana 3 Image Backend; the active one is "${backend?.provider}".`,
+    }
+  }
+  if (!reference?.bytes) {
+    return { ok: false, status: 400, rateLimited: false, error: 'Image upscale needs a reference image to enlarge.' }
+  }
+  const tier = String(imageSize ?? '4K').toUpperCase() === '2K' ? '2K' : '4K'
+  const model = resolveNanoBananaModel(backend)
+  const refMime = reference.mimeType || 'image/png'
+  const refBase64 = Buffer.from(reference.bytes).toString('base64')
+  const instruction = typeof prompt === 'string' && prompt.trim() !== ''
+    ? prompt.trim()
+    : `Upscale this image to crisp ${tier} resolution while preserving its exact composition, details, colors, and aspect ratio.`
+
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 120_000) : 120_000
+  const outcome = await postGeminiTaskWithFallback({
+    backend,
+    model,
+    contentsParts: [
+      { inlineData: { mimeType: refMime, data: refBase64 } },
+      { text: instruction },
+    ],
+    imageConfig: { task: 'UPSCALE', imageSize: tier },
+    responseModalities: ['IMAGE'],
+    interactionInput: [
+      { type: 'image', mime_type: refMime, data: refBase64 },
+      { type: 'text', text: instruction },
+    ],
+    interactionConfig: { image_config: { task: 'upscale', image_size: tier } },
+    interactionResponseFormat: { type: 'image', mime_type: 'image/png', image_size: tier },
+    timeoutMs: budget,
+  })
+  if (!outcome.ok) return outcome
+
+  const images = outcome.transport === 'interactions'
+    ? imagesFromInteraction(outcome.payload)
+    : partsFromGenerateContent(outcome.payload).media
+  if (images.length === 0) {
+    return { ok: false, status: 200, rateLimited: false, error: 'The upscale response contained no image.' }
+  }
+  return {
+    ok: true,
+    bytes: images[0].bytes,
+    mimeType: images[0].mimeType || sniffRasterMime(images[0].bytes) || 'image/png',
+    provider: 'gemini',
+    model,
+  }
 }
 
 /**

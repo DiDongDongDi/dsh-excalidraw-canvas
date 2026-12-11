@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { blankPng } from '../src/host/excalidraw-image.js'
+import { mapSvgFontFamily, parseSvgToLayers } from '../src/host/svg-layers.js'
+import { imageSkeletonPlan } from '../src/client/image-skeletons.js'
+
+const SAMPLE_PNG_B64 = blankPng().toString('base64')
+
+test('mapSvgFontFamily maps poster typography weights and families to Excalidraw font slots', () => {
+  assert.equal(mapSvgFontFamily('PingFang SC, sans-serif', '700'), 7)
+  assert.equal(mapSvgFontFamily('Impact, display', 'normal'), 7)
+  assert.equal(mapSvgFontFamily('Noto Sans SC, Helvetica, sans-serif', '400'), 6)
+  assert.equal(mapSvgFontFamily('Noto Serif SC, Georgia, serif', '400'), 9)
+  assert.equal(mapSvgFontFamily('Comic Sans MS, cursive', '400'), 5)
+  assert.equal(mapSvgFontFamily('JetBrains Mono, monospace', '400'), 3)
+})
+
+test('parseSvgToLayers splits raster plate, z-order coalesced vector slices with <defs>, and native editable <text>/<tspan>', () => {
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000">
+  <defs>
+    <linearGradient id="badgeGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff4d4f"/>
+      <stop offset="100%" stop-color="#fa8c16"/>
+    </linearGradient>
+  </defs>
+  <image id="bg-plate" x="0" y="0" width="800" height="1000" href="data:image/png;base64,${SAMPLE_PNG_B64}" />
+  <g id="promo-card" transform="translate(80, 120)">
+    <rect x="0" y="0" width="640" height="220" rx="24" fill="url(#badgeGrad)" />
+    <circle cx="580" cy="40" r="28" fill="#ffd666" />
+    <text id="headline" x="320" y="100" text-anchor="middle" font-family="PingFang SC, sans-serif" font-weight="bold" font-size="64" fill="#ffffff">
+      <tspan x="320" dy="0">双十二狂欢大促</tspan>
+      <tspan x="320" dy="76">全场低至 5 折</tspan>
+    </text>
+  </g>
+  <g id="foreground-ribbon">
+    <path d="M0 900 L800 860 L800 1000 L0 1000 Z" fill="#111111" opacity="0.85" />
+  </g>
+  <text id="footer-note" x="400" y="960" text-anchor="middle" font-family="Noto Serif SC, serif" font-size="28" fill="#f5f5f5">限时 48 小时 · 满 300 减 50</text>
+</svg>`
+
+  const parsed = parseSvgToLayers(svg)
+  assert.deepEqual(parsed.viewBox, { x: 0, y: 0, width: 800, height: 1000 })
+  assert.match(parsed.defsMarkup, /linearGradient id="badgeGrad"/)
+
+  // Exact z-order sandwich:
+  // 0: raster bg-plate
+  // 1: vector-slice (rect + circle coalesced inside promo-card, preserving <defs> & translate(80,120))
+  // 2: text headline (resolved into root coordinates + baseline compensation + bold slot 7)
+  // 3: vector-slice (foreground-ribbon path)
+  // 4: text footer-note (serif slot 9)
+  assert.equal(parsed.layers.length, 5)
+  assert.equal(parsed.layers[0].kind, 'raster')
+  assert.equal(parsed.layers[0].label, 'bg-plate')
+  assert.equal(parsed.layers[0].width, 800)
+  assert.equal(parsed.layers[0].height, 1000)
+
+  assert.equal(parsed.layers[1].kind, 'vector-slice')
+  assert.match(parsed.layers[1].svgString, /badgeGrad/)
+  assert.match(parsed.layers[1].svgString, /<rect/)
+  assert.match(parsed.layers[1].svgString, /<circle/)
+  assert.match(parsed.layers[1].svgString, /translate\(80/)
+
+  const headline = parsed.layers[2]
+  assert.equal(headline.kind, 'text')
+  assert.equal(headline.text, '双十二狂欢大促\n全场低至 5 折')
+  assert.equal(headline.fontFamily, 7)
+  assert.equal(headline.textAlign, 'center')
+  assert.equal(headline.strokeColor, '#ffffff')
+  assert.equal(headline.fontSize, 64)
+  // Center X in root coords = 80 + 320 = 400; left edge must be centered around 400.
+  assert.ok(Math.abs((headline.x + headline.width / 2) - 400) < 2, `headline center expected ~400, got ${headline.x + headline.width / 2}`)
+  // Baseline Y = 120 + 100 = 220; top-left Y must be compensated upward by ~0.88 * 64.
+  assert.ok(headline.y < 220 && headline.y > 140, `expected baseline-compensated y around 164, got ${headline.y}`)
+
+  assert.equal(parsed.layers[3].kind, 'vector-slice')
+  assert.match(parsed.layers[3].svgString, /<path/)
+
+  const footer = parsed.layers[4]
+  assert.equal(footer.kind, 'text')
+  assert.equal(footer.text, '限时 48 小时 · 满 300 减 50')
+  assert.equal(footer.fontFamily, 9)
+})
+
+test('imageSkeletonPlan supports mixed image + editable text layers inside a Layer Frame with frame customData', () => {
+  const { frameSkeletons, imageSkeletons } = imageSkeletonPlan(
+    [
+      { id: 'img-1', type: 'image', fileId: 'f1', frameId: 'fr-1', x: 0, y: 0, width: 400, height: 500 },
+      {
+        id: 'txt-1',
+        type: 'text',
+        frameId: 'fr-1',
+        text: '双十二大促',
+        x: 60,
+        y: 80,
+        width: 280,
+        height: 60,
+        fontSize: 48,
+        fontFamily: 7,
+        textAlign: 'center',
+        strokeColor: '#ffffff',
+        roughness: 0,
+        customData: { dshSvgText: { originalFontFamily: 'PingFang SC' } },
+      },
+    ],
+    [{
+      id: 'fr-1',
+      name: 'Layered Poster',
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 500,
+      customData: { dshSvgSource: { assetPath: '.excalidraw-assets/abc.svg', filename: 'abc.svg' } },
+    }],
+  )
+
+  assert.equal(frameSkeletons.length, 1)
+  assert.deepEqual(frameSkeletons[0].children, ['img-1', 'txt-1'])
+  assert.deepEqual(frameSkeletons[0].customData, { dshSvgSource: { assetPath: '.excalidraw-assets/abc.svg', filename: 'abc.svg' } })
+  assert.equal(imageSkeletons.length, 2)
+  assert.equal(imageSkeletons[0].type, 'image')
+  assert.equal(imageSkeletons[1].type, 'text')
+  assert.equal(imageSkeletons[1].text, '双十二大促')
+  assert.equal(imageSkeletons[1].fontFamily, 7)
+  assert.equal(imageSkeletons[1].roughness, 0)
+})

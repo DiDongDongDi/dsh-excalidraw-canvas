@@ -460,7 +460,7 @@ export async function hydrateSceneFiles(scene, canvasDir, options = {}) {
   }
 }
 
-/** Collect every sidecar asset filename referenced by a scene (both display and original). */
+/** Collect every sidecar asset filename referenced by a scene (display, original, and raw Layered SVG source). */
 export function referencedAssetFilenames(scene) {
   const names = new Set()
   const files = scene?.files && typeof scene.files === 'object' ? scene.files : {}
@@ -470,6 +470,12 @@ export function referencedAssetFilenames(scene) {
     if (a) names.add(a)
     const o = extractAssetFilename(entry.originalAssetPath)
     if (o) names.add(o)
+  }
+  const elements = Array.isArray(scene?.elements) ? scene.elements : []
+  for (const el of elements) {
+    if (!el || el.isDeleted === true) continue
+    const svgRef = extractAssetFilename(el.customData?.dshSvgSource?.assetPath ?? el.customData?.dshSvgSource?.filename)
+    if (svgRef) names.add(svgRef)
   }
   return names
 }

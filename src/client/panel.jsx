@@ -35,6 +35,8 @@ import {
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
+import { onPosterFontSettingsChange, syncPosterFonts } from './poster-fonts.js'
+import { rasterizeMaskPng } from './mask-rasterizer.js'
 import { createClientWebpDerivative } from './image-compress.js'
 
 /**
@@ -950,13 +952,30 @@ function renderPanel(props) {
     }
   }, [])
 
-  // Load storage & optional display compression preferences once on mount.
+  // Load storage, display compression, and online poster font preferences on mount & live updates.
   useEffect(() => {
     let cancelled = false
+    const nudgeTextRedraw = () => {
+      const api = apiRef.current
+      if (!api) return
+      const els = api.getSceneElements?.() ?? []
+      if (els.some(el => el && !el.isDeleted && el.type === 'text')) {
+        api.refresh?.()
+      }
+    }
     void canvasApi.storageConfig().then(cfg => {
-      if (!cancelled && cfg && typeof cfg === 'object') storageSettingsRef.current = cfg
+      if (cancelled || !cfg || typeof cfg !== 'object') return
+      storageSettingsRef.current = cfg
+      void syncPosterFonts(cfg, nudgeTextRedraw)
     }).catch(() => {})
-    return () => { cancelled = true }
+    const offFonts = onPosterFontSettingsChange(nextCfg => {
+      storageSettingsRef.current = { ...storageSettingsRef.current, ...nextCfg }
+      void syncPosterFonts(nextCfg, nudgeTextRedraw)
+    })
+    return () => {
+      cancelled = true
+      offFonts()
+    }
   }, [])
 
   // Inventory polling keeps the picker current when the agent creates canvases.
@@ -1561,6 +1580,61 @@ function renderPanel(props) {
     }
   }, [flash, t])
 
+  /** Pixel-locked Hard Mask Inpainting from brush/shape annotations over a Canvas base image. */
+  const inpaintMaskedSelection = useCallback(async (promptText, anchorMode, maskContext, fillClosedLoops = true) => {
+    const api = apiRef.current
+    const currentTarget = latestRef.current.target
+    if (api === null || currentTarget === null || !maskContext?.baseImageId) return false
+    try {
+      const live = api.getSceneElements().filter(el => el && !el.isDeleted)
+      const baseImage = live.find(el => el.id === maskContext.baseImageId && el.type === 'image')
+      if (!baseImage) return false
+      const maskIdSet = new Set(maskContext.maskElementIds ?? [])
+      const maskElements = live.filter(el => maskIdSet.has(el.id))
+      if (maskElements.length === 0) return false
+
+      const files = api.getFiles?.() ?? {}
+      const fileEntry = baseImage.fileId ? files[baseImage.fileId] : null
+      if (!fileEntry?.dataURL) return false
+      const baseBlob = await (await fetch(fileEntry.dataURL)).blob()
+      const baseBase64 = await base64Of(baseBlob)
+      const baseMime = fileEntry.mimeType || baseBlob.type || 'image/png'
+
+      let naturalWidth = Math.max(1, Math.round(baseImage.width ?? 1024))
+      let naturalHeight = Math.max(1, Math.round(baseImage.height ?? 1024))
+      if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(baseBlob)
+        naturalWidth = bitmap.width
+        naturalHeight = bitmap.height
+        bitmap.close?.()
+      }
+
+      const maskBlob = await rasterizeMaskPng(baseImage, maskElements, naturalWidth, naturalHeight, { fillClosedLoops })
+      const maskBase64 = await base64Of(maskBlob)
+
+      const res = await canvasApi.generateImage({
+        ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
+        session: sessionRef.current,
+        mode: 'inpaint',
+        prompt: promptText,
+        reference: { dataBase64: baseBase64, mimeType: baseMime, sourceRef: `element:${baseImage.id}` },
+        mask: { dataBase64: maskBase64, mimeType: 'image/png', sourceRef: 'mask' },
+        anchor: anchorMode,
+        targetId: baseImage.id,
+        removeMaskIds: anchorMode === 'replace' ? maskContext.maskElementIds : [],
+      })
+      if (res.applied) {
+        flash(res.summary || t('ai.done'))
+        return true
+      }
+      setFailure(res.summary || res.error || t('error.ops'))
+      return false
+    } catch (error) {
+      setFailure(error.payload?.summary || error.message)
+      return false
+    }
+  }, [flash, t])
+
   /** Redraw the active selection via Host `/api/generate` and place beside or replacing it. */
   const redrawSelection = useCallback(async (promptText, anchorMode, selectedIds) => {
     const api = apiRef.current
@@ -1605,6 +1679,52 @@ function renderPanel(props) {
       return false
     }
   }, [flash, t])
+
+  /** Shared single-image action runner for Layered SVG conversion and 2K/4K Image Upscale. */
+  const runSingleImageAction = useCallback(async (imageElementId, extraPayload) => {
+    const api = apiRef.current
+    const currentTarget = latestRef.current.target
+    if (api === null || currentTarget === null || !imageElementId) return false
+    try {
+      const originals = await originalFilesOf(api)
+      let reference = { elementId: imageElementId }
+      if (originals !== null && originals.length === 1) {
+        reference = {
+          dataBase64: await base64Of(originals[0]),
+          mimeType: originals[0].type || 'image/png',
+          sourceRef: `element:${imageElementId}`,
+        }
+      }
+      const res = await canvasApi.generateImage({
+        ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
+        session: sessionRef.current,
+        reference,
+        targetId: imageElementId,
+        ...extraPayload,
+      })
+      if (res.applied) {
+        flash(res.summary || t('ai.done'))
+        return true
+      }
+      setFailure(res.summary || res.error || t('error.ops'))
+      return false
+    } catch (error) {
+      setFailure(error.payload?.summary || error.message)
+      return false
+    }
+  }, [flash, t])
+
+  /** Convert a single selected image into an editable Layered SVG Layer Frame via `/api/generate`. */
+  const convertSelectedToSvg = useCallback(
+    imageElementId => runSingleImageAction(imageElementId, { mode: 'svg_layering', anchor: 'beside' }),
+    [runSingleImageAction],
+  )
+
+  /** Upscale a single selected image to 2K or 4K via Host `/api/generate` (`mode: "upscale"`). */
+  const upscaleSelectedImage = useCallback(
+    (imageElementId, tier, anchorMode = 'beside') => runSingleImageAction(imageElementId, { mode: 'upscale', imageSize: tier, anchor: anchorMode }),
+    [runSingleImageAction],
+  )
 
   /** Delegate single-image layer decomposition to the conversation agent for dynamic depth analysis. */
   const splitSelectedLayers = useCallback(async (imageElementId) => {
@@ -1695,7 +1815,7 @@ function renderPanel(props) {
           }
           if (placements.length > 0 || frames.length > 0) {
             const added = imageElements(placements, frames)
-            elements = [...elements, ...added]
+            elements = normalizeFrameChildrenOrder([...elements, ...added])
             detail.added += added.length
             changed = true
           }
@@ -2356,13 +2476,16 @@ function renderPanel(props) {
             onChange={onChange}
             UIOptions={UI_OPTIONS}
           />
-          <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} />
+          <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} target={target} sessionId={sessionId} />
           <SelectionFloatingBar
             apiRef={apiRef}
             t={t}
             onRedrawSelection={redrawSelection}
+            onInpaintMask={inpaintMaskedSelection}
             onSplitLayers={splitSelectedLayers}
+            onConvertToSvg={convertSelectedToSvg}
             onOpenCustomLayers={id => setAiPopover({ mode: 'layers', referenceElementId: id })}
+            onUpscaleImage={upscaleSelectedImage}
             onSendSelection={() => void sendSelection(3)}
           />
           <CanvasMinimap apiRef={apiRef} />

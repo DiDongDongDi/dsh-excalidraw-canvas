@@ -1,7 +1,7 @@
 ---
 name: excalidraw-design
-description: Design posters, illustrations, visual assets, sketch-to-image redraws, multi-layer RGBA depth compositions (segmentation, decomposition, matting), and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas with the excalidraw_* tools.
-whenToUse: The user asks to design or create a poster, banner, promo visual, illustration, moodboard, or sketch redraw; to split an image into layers, 分层, 拆层, 抠图, 抠出主体, make a parallax/depth stack, segment a subject, or fix a layer stack that does not line up; or to draw, sketch, diagram, or update a flow, architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid diagram in the Excalidraw canvas panel.
+description: Design posters, editable Layered SVG graphics, illustrations, visual assets, sketch-to-image redraws, Hard Mask Inpainting, 2K/4K Image Upscale, multi-layer RGBA depth compositions (segmentation, decomposition, matting), and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas with the excalidraw_* tools.
+whenToUse: The user asks to design or create a poster, editable-text poster, Layered SVG, banner, promo visual, illustration, moodboard, sketch redraw, pixel-locked mask inpaint, or 2K/4K upscale; to split an image into layers, 分层, 拆层, 抠图, 抠出主体, 转可编辑图层, 局部遮罩重绘, 高清放大, make a parallax/depth stack, segment a subject, or fix a layer stack that does not line up; or to draw, sketch, diagram, or update a flow, architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid diagram in the Excalidraw canvas panel.
 user-invocable: true
 ---
 
@@ -11,8 +11,9 @@ Use this skill for **both** visual design (posters, illustrations, AI redraws, m
 
 Pick the right authoring mode first:
 
-- **Visual design / posters / illustrations / photo-style assets** (e.g. a Double 12 promo poster, hero visual, product scene, icon set, character art): craft a concrete visual prompt and call `excalidraw_generate_image` to place the artwork directly on the canvas (optionally pairing it with editable Excalidraw text/callout overlays when the user wants editable copy).
-- **Sketch redraw / image editing / multi-layer RGBA decomposition**: inspect the user's selected region with `excalidraw_view_selection`, then call `excalidraw_generate_image` with `reference` (`"selection"` or `{ elementId }`) and `anchor` (`"right"` / `"beside"` / `"replace"`) or `placement: "frames"` for depth layers.
+- **Editable-text posters / cards / infographics (Layered SVG)**: when the user wants a poster, banner, promo card, or infographic whose **text can be double-clicked and edited directly on the Canvas** (e.g. "做一张文字可编辑的双十二海报", "把这张海报转成分层 SVG"), call `excalidraw_generate_image` with `mode: "svg_layering"` (optional `includePreview: true`). It outputs a hybrid **Layer Frame** containing native editable Excalidraw `text` elements, z-order `<svg>` vector slices preserving `<defs>`, raster plates, and a downloadable raw `.svg`.
+- **Visual design / illustrations / photo-style assets**: craft a concrete visual prompt and call `excalidraw_generate_image` (`mode: "single"`, add `transparent: true` for native RGBA transparent backgrounds).
+- **Hard Mask Inpainting, 2K/4K Upscale & multi-layer RGBA decomposition**: inspect selections with `excalidraw_view_selection`, then pick `mode: "inpaint"` (with `reference` + binary `mask` for pixel-locked local edits), `mode: "upscale"` (`imageSize: "2K" | "4K"`), `mode: "segment"` (foreground object segmentation), or `mode: "decompose"` (3–6 registered layers).
 - **Structured diagrams & technical charts**: use `excalidraw_draw` (14 native layouts + nested `groups`) or `excalidraw_mermaid` (8 Mermaid diagram families), then verify visually via `excalidraw_export` + `read_image`.
 
 ## The eight tools
@@ -56,13 +57,16 @@ When the user asks for a poster, campaign visual, illustration, or creative artw
 - Call `excalidraw_view_selection` first to see what the user drew, annotated, or selected (returns a PNG snapshot + element/provenance metadata; when the panel is closed, pass explicit `elementIds` or `frameId`).
 - Call `excalidraw_generate_image` with `reference: "selection"` (or `{ elementId }` for a single image element, `{ path }`, or `{ attachmentId }`), and set `anchor: "right"` / `"beside"` (to compare side by side) or `anchor: "replace"` (to swap in place).
 
-### 3. Splitting an image into layers (`mode` decides whether the stack fits)
+### 3. Picking `mode` on `excalidraw_generate_image` (all 6 modes)
 
-Three modes exist, and picking the wrong one is the single most common way this task fails. Read the table before calling.
+Six modes exist, and picking the wrong one is the single most common way this task fails. Read the table before calling.
 
 | `mode` | What the model does | Use it when | Failure if misused |
 |---|---|---|---|
-| `single` (default) | one image per call, re-imagined | posters, illustrations, edits, **the opaque background plate** | layers generated this way each re-compose, so they never stack back |
+| `single` (default) | one image per call, re-imagined (passes native `background: "transparent"` when `transparent: true`) | standalone illustrations, photos, icon assets, general sketch redraws, **the opaque background plate** | layers generated this way each re-compose, so they never stack back |
+| `svg_layering` | **one** Nano Banana 3 `SVG_LAYERING` request returning structured `image/svg+xml` (+ optional preview PNG), parsed into a hybrid **Layer Frame** with native editable Excalidraw `text`, z-order vector `<svg>` slices, and downloadable raw `.svg` | posters, promo cards, covers, infographics, or converting an existing poster into editable text + layers ("做一张文字可编辑的双十二海报", "转可编辑图层") | don't use for pure real-world photography with no graphic/text structure — use `segment` or `decompose` instead |
+| `inpaint` | pixel-locked **Hard Mask Inpainting** (`base_image` + binary white=edit / black=preserve `mask` PNG) | surgical local edits where pixels outside the brush/shape mask must stay 100% untouched | fails without a matching binary `mask`; for whole-frame restyling use `single` with `reference` |
+| `upscale` | direct **2K / 4K Image Upscale** preserving exact composition and leaving the original asset untouched | enlarging an existing Canvas image ("放大到 4K", "高清放大") | requires a `reference` image and a Gemini Nano Banana 3 backend |
 | `decompose` | **one** request, 3–6 full-canvas layers, plate + transparent foregrounds | the scene has clean, separable objects (product shots, posters, illustrations) and you want the model to *invent* what is occluded | foreground layers come back moved/rescaled: measured on a cafe photo the table was rotated and 1.45x too tall, so the composite no longer matched the source |
 | `segment` | **extracts the original pixels** of one object per call, at its original canvas position | any real photo where the stack must line up exactly — people, foliage, glass, furniture | — (this is the reliable one for foreground objects) |
 

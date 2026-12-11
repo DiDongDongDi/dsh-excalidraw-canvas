@@ -792,6 +792,34 @@ export const PANEL_CSS = `
 .dxc-layer-act--on {
   color: var(--color-primary, #6965db);
 }
+.dxc-frame-layers-head-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.dxc-frame-layers-head-row .dxc-frame-layers-head {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dxc-frame-svg-btn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-outline, var(--dsw-alias-border-l1));
+  background: var(--color-surface-low, var(--dsw-alias-bg-layer-1));
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+.dxc-frame-svg-btn:hover {
+  background: var(--color-surface-high, var(--dsw-alias-bg-layer-2));
+}
 .dxc-frame-layers-dock {
   position: absolute;
   left: 16px;

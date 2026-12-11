@@ -37,7 +37,7 @@ function indexKey(n) {
  * @param fontSize - font size in scene units.
  * @returns `{ width, height }`.
  */
-function measureText(text, fontSize = 20) {
+export function measureText(text, fontSize = 20) {
   const lines = String(text ?? '').split('\n')
   let maxWidth = 0
   for (const line of lines) {

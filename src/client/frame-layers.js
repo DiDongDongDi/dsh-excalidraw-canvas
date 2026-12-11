@@ -162,6 +162,9 @@ export function resolveActiveFrame(elements, appState) {
     frame: {
       id: frame.id,
       name: typeof frame.name === 'string' && frame.name.trim() !== '' ? frame.name.trim() : 'Frame',
+      svgSource: frame.customData?.dshSvgSource && typeof frame.customData.dshSvgSource === 'object'
+        ? frame.customData.dshSvgSource
+        : null,
     },
     frameSelected,
     selectedIds,

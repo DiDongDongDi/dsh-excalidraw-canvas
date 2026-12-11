@@ -15,7 +15,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Schema as z, defineTool } from './lib/host-runtime.js'
-import { applyEdit as hostApplyEdit, buildDiagram as hostBuildDiagram, imageElements as hostImageElements, mergeDiagram as hostMergeDiagram } from './lib/host-diagram.js'
+import { applyEdit as hostApplyEdit, buildDiagram as hostBuildDiagram, imageElements as hostImageElements, mergeDiagram as hostMergeDiagram, normalizeFrameChildrenOrder } from './lib/host-diagram.js'
 import {
   decodeDocumentFile,
   documentFormatOf,
@@ -29,7 +29,8 @@ import {
 import { exportSceneHeadless } from './src/host/headless-export.js'
 import { commitWithRetry } from './src/host/guarded-write.js'
 import { clampConcurrency, publicImageConfig, resolveImageBackend, saveImageConfig, testImageBackend } from './src/host/image-settings.js'
-import { decomposeImage, generateImagesBatch, segmentImage } from './src/host/image-generator.js'
+import { decomposeImage, generateImagesBatch, generateLayeredSvg, inpaintWithMask, segmentImage, upscaleImage } from './src/host/image-generator.js'
+import { buildLayeredSvgPlacements, parseSvgToLayers } from './src/host/svg-layers.js'
 import { readStorageSettings, saveStorageSettings } from './src/host/storage-settings.js'
 import {
   collectStorageStats,
@@ -39,6 +40,7 @@ import {
   hydrateSceneFiles,
   pruneOrphanFiles,
   readSidecarAsset,
+  writeSidecarAsset,
 } from './src/host/asset-store.js'
 import { createHostDisplayCompressor } from './src/host/image-compress.js'
 import { parseMermaid } from './mermaid.js'
@@ -1289,11 +1291,13 @@ export async function apply(ctx, config) {
     const stripFrontmatter = (raw) => raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
     const skillMeta = {
       name: 'excalidraw-design',
-      description: 'Design posters, illustrations, visual assets, sketch-to-image redraws, multi-layer RGBA depth '
-        + 'compositions (segmentation, decomposition, matting), and editable Excalidraw/Mermaid diagrams directly on '
-        + 'the DSH Excalidraw canvas with the excalidraw_* tools.',
-      whenToUse: 'The user asks to design or create a poster, banner, promo visual, illustration, moodboard, or sketch '
-        + 'redraw; to split an image into layers, 分层, 拆层, 抠图, 抠出主体, make a parallax/depth stack, segment a '
+      description: 'Design posters, editable Layered SVG graphics, illustrations, visual assets, sketch-to-image redraws, '
+        + 'Hard Mask Inpainting, 2K/4K Image Upscale, multi-layer RGBA depth compositions (segmentation, decomposition, '
+        + 'matting), and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas with the '
+        + 'excalidraw_* tools.',
+      whenToUse: 'The user asks to design or create a poster, editable-text poster, Layered SVG, banner, promo visual, '
+        + 'illustration, moodboard, sketch redraw, pixel-locked mask inpaint, or 2K/4K upscale; to split an image into '
+        + 'layers, 分层, 拆层, 抠图, 抠出主体, 转可编辑图层, 局部遮罩重绘, 高清放大, make a parallax/depth stack, segment a '
         + 'subject, or fix a layer stack that does not line up; or to draw, sketch, diagram, or update a flow, '
         + 'architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid '
         + 'diagram in the Excalidraw canvas panel.',
@@ -1711,6 +1715,7 @@ export async function apply(ctx, config) {
     const placements = boxes.map((box, index) => {
       const customData = customDataFor(index)
       const replacedSingle = anchor === 'replace' && targetBox !== null && boxes.length === 1
+      const replacedTarget = replacedSingle && targetElements.length === 1 ? targetElements[0] : null
       return {
         id: `image-${randomUUID().slice(0, 8)}`,
         fileId: files[index].id,
@@ -1718,6 +1723,8 @@ export async function apply(ctx, config) {
         y: replacedSingle ? targetBox.y : box.y,
         width: replacedSingle ? targetBox.width : box.width,
         height: replacedSingle ? targetBox.height : box.height,
+        ...(replacedTarget && typeof replacedTarget.frameId === 'string' && replacedTarget.frameId !== '' ? { frameId: replacedTarget.frameId } : {}),
+        ...(replacedTarget && Number.isFinite(replacedTarget.angle) && replacedTarget.angle !== 0 ? { angle: replacedTarget.angle } : {}),
         ...(customData ? { customData } : {}),
       }
     })
@@ -1850,7 +1857,7 @@ export async function apply(ctx, config) {
           detail.removed = removeIds.size
         }
         const added = hostImageElements(op.placements ?? [], op.frames ?? [])
-        elements = [...elements, ...added]
+        elements = normalizeFrameChildrenOrder([...elements, ...added])
         detail.added = added.length
       } else if (op.kind === 'clear') {
         elements = []
@@ -2863,6 +2870,7 @@ export async function apply(ctx, config) {
       }
     }
 
+    const requestedMode = String(args.mode ?? '').toLowerCase()
     const items = Array.isArray(args.items) && args.items.length > 0
       ? args.items
       : (typeof args.prompt === 'string' && args.prompt.trim() !== ''
@@ -2877,13 +2885,24 @@ export async function apply(ctx, config) {
           size: args.size,
           quality: args.quality,
         }]
-        : [])
+        : (requestedMode === 'upscale'
+          ? [{
+            prompt: `Upscale to ${String(args.imageSize ?? '4K').toUpperCase() === '2K' ? '2K' : '4K'}`,
+            label: args.label,
+            role: 'upscaled',
+          }]
+          : (requestedMode === 'svg_layering'
+            ? [{
+              prompt: 'Convert this design into a clean structured layered SVG with editable text layers.',
+              label: args.label,
+              role: 'svg_layering',
+            }]
+            : [])))
     if (items.length === 0) {
       return { applied: false, status: 400, summary: 'Provide either "prompt" or a non-empty "items" array.', placed: [], failed: [] }
     }
 
-    const requestedMode = String(args.mode ?? '').toLowerCase()
-    if (requestedMode !== 'decompose' && requestedMode !== 'segment') {
+    if (requestedMode !== 'decompose' && requestedMode !== 'segment' && requestedMode !== 'upscale' && requestedMode !== 'svg_layering') {
       const missing = items.findIndex(entry => typeof entry?.prompt !== 'string' || entry.prompt.trim() === '')
       if (missing >= 0) {
         return { applied: false, status: 400, summary: `items[${missing}] has no "prompt"; only mode="decompose" accepts a layer "description" instead.`, placed: [], failed: [] }
@@ -2913,8 +2932,202 @@ export async function apply(ctx, config) {
     const mode = String(args.mode ?? '').toLowerCase()
     const decomposeMode = mode === 'decompose'
     const segmentMode = mode === 'segment'
+    const upscaleMode = mode === 'upscale'
+    const svgLayeringMode = mode === 'svg_layering'
+    const inpaintMode = mode === 'inpaint'
+
+    if (svgLayeringMode) {
+      const svgPrompt = typeof args.prompt === 'string' && args.prompt.trim() !== ''
+        ? args.prompt.trim()
+        : (preparedItems[0]?.prompt ?? '')
+      if (svgPrompt === '' && references.length === 0) {
+        return { applied: false, status: 400, summary: 'Layered SVG requires a prompt or a reference image.', placed: [], failed: [] }
+      }
+      const generated = await generateLayeredSvg({
+        backend,
+        prompt: svgPrompt,
+        references,
+        aspectRatio: args.aspectRatio,
+        imageSize: args.imageSize || '2K',
+        timeoutMs: config.exportTimeoutMs,
+      })
+      if (generated.ok !== true) {
+        return {
+          applied: false,
+          status: generated.status || 502,
+          summary: `Layered SVG generation failed (${generated.error ?? 'unknown error'}). Canvas "${canvas}" was not changed.`,
+          placed: [],
+          failed: [{ index: 0, prompt: svgPrompt, error: generated.error ?? 'svg_layering failed', status: generated.status ?? 0 }],
+        }
+      }
+
+      let parsedSvg
+      try {
+        parsedSvg = parseSvgToLayers(generated.svgBytes)
+      } catch (error) {
+        return {
+          applied: false,
+          status: 502,
+          summary: `Failed to parse Layered SVG (${String(error?.message ?? error)}). Canvas "${canvas}" was not changed.`,
+          placed: [],
+          failed: [{ index: 0, prompt: svgPrompt, error: String(error?.message ?? error), status: 502 }],
+        }
+      }
+
+      // Persist untouched raw `.svg` into `.excalidraw-assets/` for 1-click Figma/Illustrator download.
+      const savedRawSvg = await writeSidecarAsset(dirname(target.file), generated.svgBytes, 'image/svg+xml')
+      const sourceSvgAsset = {
+        assetPath: savedRawSvg.assetPath,
+        filename: savedRawSvg.filename,
+        viewBox: parsedSvg.viewBox,
+      }
+
+      const doc = await readDocument(target.file)
+      const live = (doc.scene?.elements ?? []).filter(element => element?.isDeleted !== true)
+      const placementTarget = resolvePlacementAnchor({
+        anchor: args.anchor,
+        targetId: args.targetId,
+        targetIds: args.targetIds,
+        reference: args.reference,
+      })
+      const targetElements = placementTarget.targetIds.length > 0
+        ? live.filter(el => placementTarget.targetIds.includes(el.id))
+        : []
+      const targetBox = targetElements.length > 0
+        ? (() => {
+          const b = targetElements.reduce((acc, el) => ({
+            minX: Math.min(acc.minX, el.x ?? 0),
+            minY: Math.min(acc.minY, el.y ?? 0),
+            maxX: Math.max(acc.maxX, (el.x ?? 0) + (el.width ?? 0)),
+            maxY: Math.max(acc.maxY, (el.y ?? 0) + (el.height ?? 0)),
+          }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+          return { x: b.minX, y: b.minY, width: Math.max(1, b.maxX - b.minX), height: Math.max(1, b.maxY - b.minY) }
+        })()
+        : null
+      const bounds = live.reduce((b, el) => ({
+        minX: Math.min(b.minX, el.x ?? 0),
+        minY: Math.min(b.minY, el.y ?? 0),
+        maxX: Math.max(b.maxX, (el.x ?? 0) + (el.width ?? 0)),
+        maxY: Math.max(b.maxY, (el.y ?? 0) + (el.height ?? 0)),
+      }), { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+      const hasContent = Number.isFinite(bounds.minX)
+
+      const vbAspect = parsedSvg.viewBox.width / Math.max(1, parsedSvg.viewBox.height)
+      const defaultDisplayHeight = targetBox !== null && (placementTarget.anchor === 'replace' || placementTarget.anchor === 'beside')
+        ? Math.round(targetBox.height)
+        : (vbAspect >= 1 ? Math.round(760 / vbAspect) : 760)
+      const displayHeight = Math.min(1200, Math.max(180, Math.round(args.height ?? defaultDisplayHeight)))
+      const displayWidth = Math.round(displayHeight * vbAspect * 100) / 100
+      const gap = Math.min(400, Math.max(4, Math.round(args.gap ?? 44)))
+      const includePreview = args.includePreview === true && Boolean(generated.previewBytes)
+      const totalBlockWidth = includePreview ? displayWidth * 2 + gap : displayWidth
+      const origin = resolveBlockOrigin({
+        anchor: placementTarget.anchor,
+        bounds,
+        hasContent,
+        targetBox,
+        blockWidth: totalBlockWidth,
+        blockHeight: displayHeight,
+        gap,
+        x: args.x,
+        y: args.y,
+      })
+
+      const frameName = typeof args.label === 'string' && args.label.trim() !== ''
+        ? args.label.trim()
+        : (svgPrompt ? svgPrompt.slice(0, 28) : 'Layered SVG')
+      const svgPlan = buildLayeredSvgPlacements({
+        parsed: parsedSvg,
+        origin,
+        displayHeight,
+        frameName,
+        sourceSvgAsset,
+        previewBytes: generated.previewBytes,
+        previewMimeType: generated.previewMimeType,
+        includePreview,
+        gap,
+        provenance: {
+          prompt: svgPrompt,
+          backend: 'gemini',
+          model: generated.model ?? backend.model,
+          ...(sourceRef ? { sourceRef } : {}),
+        },
+      })
+      const removeIds = placementTarget.anchor === 'replace' && targetElements.length > 0
+        ? targetElements.map(el => el.id)
+        : []
+
+      const dispatchOutcome = await dispatch(target, {
+        kind: 'images',
+        files: svgPlan.files,
+        placements: svgPlan.placements,
+        frames: svgPlan.frames,
+        removeIds,
+      }, config.applyTimeoutMs, session)
+
+      const textCount = parsedSvg.layers.filter(l => l.kind === 'text').length
+      const visualCount = parsedSvg.layers.length - textCount
+      const desc = describeOutcome(dispatchOutcome, canvas, {
+        done: `Generated Layered SVG on canvas "${canvas}" inside Layer Frame "${frameName}" (${visualCount} visual slice${visualCount === 1 ? '' : 's'} + ${textCount} editable text layer${textCount === 1 ? '' : 's'}; raw SVG saved at ${savedRawSvg.assetPath}).`,
+        failed: 'The open Excalidraw panel refused the Layered SVG placement',
+        queued: `Generated Layered SVG (${parsedSvg.layers.length} layers) and queued placement for canvas "${canvas}".`,
+      })
+      return {
+        applied: desc.applied,
+        summary: desc.summary,
+        placed: [{
+          index: 0,
+          fileId: svgPlan.files[0]?.id ?? savedRawSvg.fileId,
+          elementId: svgPlan.frameId,
+          frameId: svgPlan.frameId,
+          layerId: 'LayeredSVG',
+          width: Math.round(svgPlan.frameWidth),
+          height: Math.round(svgPlan.frameHeight),
+          backend: 'gemini',
+          model: generated.model ?? backend.model,
+        }],
+        failed: [],
+      }
+    }
+
     let batchOutcomes
-    if (segmentMode) {
+    if (inpaintMode) {
+      if (references.length === 0) {
+        return { applied: false, status: 400, summary: 'Hard mask inpainting needs a base reference image.', placed: [], failed: [] }
+      }
+      let maskRefs = []
+      try {
+        maskRefs = await resolveGenerationReference(target, args.mask)
+      } catch (error) {
+        return { applied: false, status: 400, summary: String(error?.message ?? error), placed: [], failed: [] }
+      }
+      if (maskRefs.length === 0) {
+        return { applied: false, status: 400, summary: 'Hard mask inpainting needs a binary mask PNG (`mask`).', placed: [], failed: [] }
+      }
+      const inpainted = await inpaintWithMask({
+        backend,
+        baseImage: references[0],
+        maskImage: maskRefs[0],
+        prompt: preparedItems[0]?.prompt ?? args.prompt,
+        aspectRatio: args.aspectRatio,
+        imageSize: args.imageSize,
+        timeoutMs: config.exportTimeoutMs,
+      })
+      batchOutcomes = [{ index: 0, item: preparedItems[0], ...inpainted }]
+    } else if (upscaleMode) {
+      if (references.length === 0) {
+        return { applied: false, status: 400, summary: 'Image upscale needs a reference image (e.g. reference: { elementId }).', placed: [], failed: [] }
+      }
+      const tier = String(args.imageSize ?? '4K').toUpperCase() === '2K' ? '2K' : '4K'
+      const upscaled = await upscaleImage({
+        backend,
+        reference: references[0],
+        imageSize: tier,
+        prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+        timeoutMs: config.exportTimeoutMs,
+      })
+      batchOutcomes = [{ index: 0, item: preparedItems[0], ...upscaled }]
+    } else if (segmentMode) {
       // One segmentation call per object: the model keeps the source pixels, so
       // the cutouts stack back onto the plate at their original position and
       // scale. Decomposition re-imagines each layer, which is what moved them.
@@ -3158,12 +3371,20 @@ export async function apply(ctx, config) {
       compositeLabel: args.compositeLabel,
     })
 
+    const removeIds = [...planned.removeIds]
+    if (placementTarget.anchor === 'replace' && Array.isArray(args.removeMaskIds)) {
+      for (const maskId of args.removeMaskIds) {
+        const cleanId = String(maskId ?? '')
+        if (cleanId !== '' && !removeIds.includes(cleanId)) removeIds.push(cleanId)
+      }
+    }
+
     const dispatchOutcome = await dispatch(target, {
       kind: 'images',
       files: generatedFiles,
       placements: planned.placements,
       frames: planned.frames,
-      removeIds: planned.removeIds,
+      removeIds,
     }, config.applyTimeoutMs, session)
 
     const placedWithIds = placedSummary.map((item, idx) => ({
@@ -3264,8 +3485,19 @@ export async function apply(ctx, config) {
       profile: { type: 'string', description: 'Optional named Image Backend profile override.' },
       mode: {
         type: 'string',
-        enum: ['single', 'decompose', 'segment'],
-        description: 'single (default) generates each item on its own. decompose uses Gemini Nano Banana 3 layer decomposition: ONE request returns 3-6 full-canvas layers (index 0 the opaque plate). segment cuts each item out of the reference at its ORIGINAL canvas position and scale with native alpha — use it for foreground objects that must stack back onto the plate exactly, because decomposition re-imagines each layer and can move it.',
+        enum: ['single', 'decompose', 'segment', 'svg_layering', 'inpaint', 'upscale'],
+        description: 'single (default) generates each item on its own. svg_layering generates or converts posters/cards/infographics via Gemini Nano Banana 3 SVG_LAYERING into a single hybrid Layer Frame with native double-click-editable text elements, pixel-faithful raster/vector slices, and a downloadable raw .svg. inpaint performs pixel-locked Hard Mask Inpainting using reference (base image) + mask (binary white=edit, black=preserve PNG). decompose returns 3-6 full-canvas raster layers in one request. segment cuts each object out at its ORIGINAL position/scale with alpha. upscale enlarges a reference image to 2K or 4K while preserving composition.',
+      },
+      mask: {
+        oneOf: [
+          { type: 'string', description: 'Workspace path to a binary white-on-black mask PNG.' },
+          referenceItemShape,
+        ],
+        description: 'inpaint only: binary mask PNG matching the base image dimensions (white = edit, black = strictly preserve).',
+      },
+      includePreview: {
+        type: 'boolean',
+        description: 'svg_layering only: when true, also place the flattened preview PNG beside the editable Layer Frame (default false).',
       },
       thinkingLevel: {
         type: 'string',
@@ -3275,7 +3507,7 @@ export async function apply(ctx, config) {
       imageSize: {
         type: 'string',
         enum: ['1K', '2K', '4K'],
-        description: 'decompose only: output resolution tier (default is the model default; 2K is the documented sweet spot).',
+        description: 'Output resolution tier for decompose / segment / upscale (default 2K for decompose, 4K for upscale).',
       },
       aspectRatio: { type: 'string', description: 'Aspect ratio such as "1:1", "16:9", "9:16", "4:3", "3:4".' },
       transparent: { type: 'boolean', description: 'Request a native RGBA transparent background.' },
