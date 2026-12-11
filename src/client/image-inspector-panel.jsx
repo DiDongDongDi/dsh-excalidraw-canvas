@@ -30,6 +30,7 @@ function infoSignature(info) {
     info.byteLength ?? '',
     info.mimeType ?? '',
     info.storage ?? '',
+    info.displayPath ?? '',
     info.diskPath ?? '',
   ].join('|')
 }
@@ -237,7 +238,7 @@ export function ImageInspectorPanel(props) {
             )}
           </div>
           <div className="dxc-image-info-path" title={info.diskPath || ''}>
-            {info.diskPath || t('imgInfo.unsaved')}
+            {info.displayPath || t('imgInfo.unsaved')}
           </div>
         </div>
       </div>

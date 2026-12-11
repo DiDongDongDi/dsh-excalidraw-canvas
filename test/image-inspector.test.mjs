@@ -9,6 +9,7 @@ import { blankPng } from '../src/host/excalidraw-image.js'
 import { toDataUrl } from '../src/host/asset-store.js'
 import {
   formatInspectorBytes,
+  formatInspectorPath,
   formatMimeTag,
   resolveSelectedImageInfo,
 } from '../src/client/image-inspector.js'
@@ -49,6 +50,7 @@ test('resolveSelectedImageInfo returns canvas size, source size, and disk path o
     mimeType: 'image/png',
     storage: 'sidecar',
     diskPath: '/workspace/excalidraw/.excalidraw-assets/abc123.png',
+    displayPath: '.excalidraw-assets/abc123.png',
     assetPath: '.excalidraw-assets/abc123.png',
   })
 
@@ -175,4 +177,29 @@ test('POST /api/save and GET /api/scene return documentFile and sidecar original
     await rm(dshHome, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
   }
+})
+
+test('formatInspectorPath drops the directory prefix the card cannot show', () => {
+  const doc = '/Users/wuliqi/workspace/dsh/excalidraw/canvas-6.excalidraw'
+
+  // A long content-hashed sidecar name collapses to just the file name.
+  assert.equal(
+    formatInspectorPath('/Users/wuliqi/workspace/dsh/excalidraw/.excalidraw-assets/799afa62aac8155612e7.jpg', doc),
+    '799afa62aac8155612e7.jpg',
+  )
+  // A short relative path is kept, because the folder itself is information.
+  assert.equal(
+    formatInspectorPath('/Users/wuliqi/workspace/dsh/excalidraw/.excalidraw-assets/a1b2.jpg', doc),
+    '.excalidraw-assets/a1b2.jpg',
+  )
+  // An inline canvas document shows its own file name, not the absolute path.
+  assert.equal(formatInspectorPath(doc, doc), 'canvas-6.excalidraw')
+  // A path outside the canvas folder shows the file name.
+  assert.equal(formatInspectorPath('/tmp/some/deeply/nested/folder/chart.png', doc), 'chart.png')
+  // An absurd file name is middle-elided rather than pushing the card wide.
+  const long = formatInspectorPath('/tmp/0123456789abcdef0123456789abcdef-very-long-name.png', doc, 20)
+  assert.equal(long.length, 20)
+  assert.ok(long.includes('…'))
+  assert.equal(formatInspectorPath(null, doc), '')
+  assert.equal(formatInspectorPath(''), '')
 })

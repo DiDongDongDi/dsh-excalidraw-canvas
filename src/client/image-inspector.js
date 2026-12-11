@@ -66,6 +66,7 @@ export function resolveSelectedImageInfo(
     mimeType: meta?.mimeType || fileObj?.mimeType || null,
     storage,
     diskPath,
+    displayPath: formatInspectorPath(diskPath, documentFile),
     assetPath: meta?.assetPath || fileObj?.originalAssetPath || fileObj?.assetPath || null,
   }
 }
@@ -87,4 +88,35 @@ export function formatMimeTag(mimeType) {
   if (raw.includes('svg')) return 'SVG'
   if (raw.includes('gif')) return 'GIF'
   return ''
+}
+
+/**
+ * Shorten a disk path for the inspector card.
+ *
+ * The card is ~150 px wide, so an absolute path wraps over three lines and pushes
+ * the filename out of sight. Show the part that identifies the file instead:
+ * a document-relative path when it is short enough (`.excalidraw-assets/abc.jpg`),
+ * otherwise just the file name, middle-elided only when the name itself is long.
+ * The full path stays available through `info.diskPath` (hover title + copy button).
+ *
+ * @param diskPath - absolute path reported by the Host.
+ * @param documentFile - absolute path of the Canvas document, used as the base.
+ * @param maxLength - longest display string before it is shortened.
+ * @returns the display string ('' when there is no path).
+ */
+export function formatInspectorPath(diskPath, documentFile = null, maxLength = 30) {
+  const full = typeof diskPath === 'string' ? diskPath : ''
+  if (full === '') return ''
+  const basename = full.slice(full.lastIndexOf('/') + 1)
+  const base = typeof documentFile === 'string' && documentFile !== ''
+    ? documentFile.slice(0, documentFile.lastIndexOf('/') + 1)
+    : ''
+  const relative = base !== '' && full.startsWith(base) && full.length > base.length
+    ? full.slice(base.length)
+    : full
+  const shown = relative.length <= maxLength ? relative : basename
+  if (shown.length <= maxLength) return shown
+  const head = Math.ceil((maxLength - 1) / 2)
+  const tail = Math.floor((maxLength - 1) / 2)
+  return `${shown.slice(0, head)}…${shown.slice(-tail)}`
 }
