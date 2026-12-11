@@ -81,19 +81,22 @@ export function FrameLayersPanel(props) {
   const [drag, setDrag] = useState(null) // { id, fromIndex, overIndex } | null
   const listRef = useRef(null)
   const sigRef = useRef('')
-  const hostRef = useRef({ fieldset: null, host: null })
+  const hostRef = useRef({ menu: null, fieldset: null, host: null })
   const activeRef = useRef(null)
   activeRef.current = active
 
   const detachHost = useCallback(() => {
     const prev = hostRef.current
+    if (prev.menu) {
+      prev.menu.removeAttribute('data-dxc-frame-layers-menu')
+    }
     if (prev.fieldset) {
       prev.fieldset.removeAttribute('data-dxc-frame-layers')
     }
     if (prev.host && prev.host.parentNode) {
       prev.host.parentNode.removeChild(prev.host)
     }
-    hostRef.current = { fieldset: null, host: null }
+    hostRef.current = { menu: null, fieldset: null, host: null }
     setPortalHost(null)
   }, [])
 
@@ -124,17 +127,22 @@ export function FrameLayersPanel(props) {
       return
     }
     if (hostRef.current.fieldset !== fieldset || !hostRef.current.host || !fieldset.contains(hostRef.current.host)) {
+      if (hostRef.current.menu) {
+        hostRef.current.menu.removeAttribute('data-dxc-frame-layers-menu')
+      }
       if (hostRef.current.fieldset && hostRef.current.fieldset !== fieldset) {
         hostRef.current.fieldset.removeAttribute('data-dxc-frame-layers')
       }
       if (hostRef.current.host && hostRef.current.host.parentNode) {
         hostRef.current.host.parentNode.removeChild(hostRef.current.host)
       }
+      const menu = fieldset.closest('.App-menu__left')
+      if (menu) menu.setAttribute('data-dxc-frame-layers-menu', 'true')
       const host = document.createElement('div')
       host.className = 'dxc-frame-layers-host'
       fieldset.setAttribute('data-dxc-frame-layers', 'true')
       fieldset.appendChild(host)
-      hostRef.current = { fieldset, host }
+      hostRef.current = { menu, fieldset, host }
       setPortalHost(host)
     }
   }, [apiRef, canvasRef, detachHost])

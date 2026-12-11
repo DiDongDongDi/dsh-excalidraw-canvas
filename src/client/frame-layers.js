@@ -43,6 +43,14 @@ export function isLayerHidden(el) {
 /** Build a short human-readable label for a layer element inside a frame. */
 export function describeLayerElement(el, boundTextByContainer, indexInType) {
   const imgMeta = el.customData?.dshImage
+  if (el.type === 'text') {
+    const raw = String(el.originalText ?? el.text ?? '').replace(/\s+/g, ' ').trim()
+    if (raw !== '') {
+      const snippet = raw.length > 24 ? `${raw.slice(0, 24)}…` : raw
+      const layerId = typeof imgMeta?.layerId === 'string' && imgMeta.layerId.trim() !== '' ? imgMeta.layerId.trim() : ''
+      return layerId !== '' ? `${layerId} · ${snippet}` : snippet
+    }
+  }
   if (imgMeta && typeof imgMeta === 'object') {
     const parts = []
     if (typeof imgMeta.layerId === 'string' && imgMeta.layerId.trim() !== '') parts.push(imgMeta.layerId.trim())
@@ -54,10 +62,6 @@ export function describeLayerElement(el, boundTextByContainer, indexInType) {
       parts.push(imgMeta.prompt.trim().slice(0, 22))
     }
     if (parts.length > 0) return parts.join(' · ')
-  }
-  if (el.type === 'text') {
-    const raw = String(el.originalText ?? el.text ?? '').replace(/\s+/g, ' ').trim()
-    if (raw !== '') return raw.length > 24 ? `${raw.slice(0, 24)}…` : raw
   }
   const bound = boundTextByContainer.get(el.id)
   if (bound) {

@@ -596,18 +596,41 @@ export const PANEL_CSS = `
   color: var(--dsw-alias-label-secondary);
 }
 /* Frame Layers panel embedded inside Excalidraw's left inspector Layers fieldset. */
+.dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"] {
+  width: 268px !important;
+  max-width: calc(100% - 24px);
+  overflow-x: hidden !important;
+}
+.dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"] .panelColumn {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.dxc-canvas fieldset[data-dxc-frame-layers="true"] {
+  min-width: 0 !important;
+  min-inline-size: 0 !important;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
+}
 .dxc-canvas fieldset[data-dxc-frame-layers="true"] > .buttonList {
   display: none !important;
 }
 .dxc-frame-layers-host {
   width: 100%;
+  max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
 }
 .dxc-frame-layers {
   display: flex;
   flex-direction: column;
   gap: 4px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   user-select: none;
 }
@@ -616,8 +639,10 @@ export const PANEL_CSS = `
   align-items: center;
   gap: 5px;
   width: 100%;
+  min-width: 0;
   height: 24px;
   padding: 0 6px;
+  box-sizing: border-box;
   border-radius: 6px;
   border: 1px solid transparent;
   background: var(--color-surface-high, var(--dsw-alias-bg-layer-2));
@@ -636,7 +661,8 @@ export const PANEL_CSS = `
   background: color-mix(in srgb, var(--color-primary, #6965db) 16%, transparent);
 }
 .dxc-frame-layers-title {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -657,10 +683,14 @@ export const PANEL_CSS = `
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 210px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  max-height: 220px;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 2px 1px;
+  box-sizing: border-box;
   overscroll-behavior: contain;
 }
 .dxc-layer-row {
@@ -668,6 +698,9 @@ export const PANEL_CSS = `
   display: flex;
   align-items: center;
   gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 28px;
   padding: 0 4px;
   border-radius: 6px;
@@ -756,7 +789,8 @@ export const PANEL_CSS = `
   opacity: 0.85;
 }
 .dxc-layer-name {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -796,9 +830,13 @@ export const PANEL_CSS = `
   display: flex;
   align-items: center;
   gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 .dxc-frame-layers-head-row .dxc-frame-layers-head {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
 }
 .dxc-frame-svg-btn {
@@ -825,7 +863,8 @@ export const PANEL_CSS = `
   left: 16px;
   top: 68px;
   z-index: 6;
-  width: 204px;
+  width: 268px;
+  max-width: calc(100% - 32px);
   padding: 10px;
   box-sizing: border-box;
   border-radius: 8px;
