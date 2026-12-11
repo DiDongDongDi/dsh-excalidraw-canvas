@@ -102,7 +102,7 @@ export const Config = z.object({
   /** Open the canvas panel in the browser after an agent draw. */
   openOnDraw: z.boolean().default(true),
   /** Milliseconds an agent write waits for the open panel to apply it. */
-  applyTimeoutMs: z.number().default(8000),
+  applyTimeoutMs: z.number().default(20000),
   /** Milliseconds an export waits for the open panel to produce the file. */
   exportTimeoutMs: z.number().default(20000),
   /** Optional fallback Image Backend provider ("openai" | "gemini" | "command"). */
@@ -736,7 +736,8 @@ export async function apply(ctx, config) {
   const requestOpen = (identity) => {
     if (config.openOnDraw !== true) return
     const workspace = workspaceOf(ctx, config, identity.session)
-    const address = identity.file === undefined || identity.session === undefined
+    const hasSession = typeof identity.session === 'string' && identity.session !== ''
+    const address = identity.file === undefined || !hasSession
       ? null
       : resourceAddressOf(identity.session, resolve(workspace.root), identity.file)
     openRequests.set(identity.key, {
@@ -744,7 +745,7 @@ export async function apply(ctx, config) {
       name: identity.name,
       address,
       at: Date.now(),
-      session: identity.session ?? null,
+      session: hasSession ? identity.session : null,
     })
   }
 
@@ -876,6 +877,8 @@ export async function apply(ctx, config) {
         }
         sendJson(response, 200, {
           name: canvas,
+          path: identity.path ?? null,
+          session: identity.session ?? null,
           format: document.format ?? identity.format,
           exists: document.exists,
           rev: document.rev,
@@ -1971,16 +1974,21 @@ export async function apply(ctx, config) {
     const identity = typeof targetOrName === 'string'
       ? identityOf({ name: targetOrName, session })
       : (targetOrName?.key && targetOrName?.file ? targetOrName : identityOf({ name: targetOrName?.name, path: targetOrName?.path, session }))
+    // Panel-originated jobs (tagged with `clientJobId`) already belong to the
+    // browser panel — never enqueue `requestOpen`, which would ask DSH to
+    // re-navigate the open tab (causing a full reload) or hijack the user's
+    // view when they switched to another canvas mid-generation.
+    const isPanelOriginated = typeof op?.clientJobId === 'string' && op.clientJobId !== ''
     if (isPanelActive(identity.key)) {
       const id = enqueue(identity.key, op)
-      requestOpen(identity)
+      if (!isPanelOriginated) requestOpen(identity)
       const outcome = await waitForApply(identity.key, [id], timeoutMs)
       if (outcome.answered === true) return outcome
       // Panel closed mid-flight: drop the unanswered queue entry and finish on Host.
       settle(identity.key, [id], { applied: false, detail: null })
     }
     const outcome = await applyOnHost(identity, op)
-    requestOpen(identity)
+    if (!isPanelOriginated) requestOpen(identity)
     return outcome
   }
 

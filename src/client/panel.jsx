@@ -37,6 +37,13 @@ import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
 import { GenerationOverlay } from './generation-overlay.jsx'
 import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
+import {
+  isSameCanvasTarget,
+  parseFileAddress,
+  shouldReloadDocument,
+  targetKey,
+  targetLabel,
+} from './canvas-target.js'
 import { onPosterFontSettingsChange, syncPosterFonts } from './poster-fonts.js'
 import { rasterizeMaskPng } from './mask-rasterizer.js'
 import { createClientWebpDerivative } from './image-compress.js'
@@ -590,58 +597,6 @@ async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelectio
 }
 
 /**
- * Identity of one document selection: a picker name or a workspace path.
- * @param target - `{ name }`, `{ path }`, or null.
- * @returns a comparable string.
- */
-function targetKey(target) {
-  if (target === null || target === undefined) return ''
-  if (typeof target.path === 'string' && target.path !== '') return `path:${target.path}`
-  return `name:${target.name ?? ''}`
-}
-
-/**
- * The name a tab chip and the picker show for one selection.
- * @param target - `{ name }` or `{ path }`.
- * @returns the canvas name without its extension.
- */
-function targetLabel(target) {
-  if (target === null || target === undefined) return ''
-  if (typeof target.name === 'string' && target.name !== '') return target.name
-  const file = String(target.path ?? '').split('/').pop() ?? ''
-  return file.replace(/\.excalidraw$/i, '')
-}
-
-/**
- * Decode a `dsh-resource://file/...` address into a workspace path.
- *
- * This is the address the Conversation and the Files tree hand to
- * `ctx.sidebarRight.openResource`, and the reason a `.excalidraw` link opens in
- * this panel rather than a text preview.
- * @param address - the tab's content address.
- * @returns `{ sessionId, path }` for a file address, or null.
- */
-function parseFileAddress(address) {
-  const prefix = 'dsh-resource://file/'
-  if (typeof address !== 'string' || !address.startsWith(prefix)) return null
-  const parts = address.slice(prefix.length).split('/')
-  const decode = segment => {
-    try {
-      return decodeURIComponent(segment)
-    } catch {
-      return segment
-    }
-  }
-  if (parts[0] === 'session' && parts.length >= 3) {
-    return { sessionId: decode(parts[1]), path: parts.slice(2).map(decode).join('/') }
-  }
-  if (parts[0] === 'absolute' && parts.length >= 2) {
-    return { sessionId: undefined, path: `/${parts.slice(1).map(decode).join('/')}` }
-  }
-  return null
-}
-
-/**
  * The document one tab navigation asks for.
  * @param navigation - the tab's navigation record.
  * @returns `{ name }`, `{ path }`, or null when the tab names nothing.
@@ -773,6 +728,8 @@ function renderPanel(props) {
   const timerRef = useRef(null)
   const hintTimerRef = useRef(null)
   const latestRef = useRef({})
+  const tRef = useRef(t)
+  tRef.current = t
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
 
@@ -780,6 +737,10 @@ function renderPanel(props) {
   const [themePref, setThemePref] = useState(() => readThemePreference())
   const theme = resolveCanvasDark(themePref, hostDark)
   const [inventory, setInventory] = useState({ canvases: [], pending: {} })
+  const inventoryRef = useRef(inventory.canvases)
+  inventoryRef.current = inventory.canvases
+  /** Tracks the document currently loaded in Excalidraw so identical re-navigations never reload it. */
+  const loadedDocRef = useRef(null)
   /** The canvas this browser showed last time, kept as a hint only. */
   const storedCanvasRef = useRef('')
   const [target, setTarget] = useState(() => {
@@ -892,6 +853,7 @@ function renderPanel(props) {
   const load = useCallback(async (next) => {
     const key = targetKey(next)
     if (key === '') {
+      loadedDocRef.current = null
       setScene(null)
       setPhase(inventoryLoadedRef.current ? 'empty' : 'loading')
       return
@@ -912,6 +874,12 @@ function renderPanel(props) {
         ? hydratedLoaded
         : { ...hydratedLoaded, elements: normalizedEls }
       if (loadingRef.current !== key) return
+      loadedDocRef.current = {
+        target: next,
+        path: payload.path ?? next?.path ?? null,
+        session: payload.session ?? sessionRef.current ?? null,
+      }
+      if (payload.exists === true) storedCanvasRef.current = ''
       setScene(loaded)
       revRef.current = payload.rev
       baseSceneRef.current = loaded
@@ -926,10 +894,11 @@ function renderPanel(props) {
     } catch (error) {
       reportToHost('scene-load-failed', error, { target: key, url: error.url, status: error.status })
       if (loadingRef.current !== key) return
+      loadedDocRef.current = null
       setPhase('error')
-      flash(`${t('error.load')}: ${error.message}`, 'error')
+      flash(`${tRef.current('error.load')}: ${error.message}`, 'error')
     }
-  }, [flash, sessionId, t])
+  }, [flash])
 
   /** Refresh the canvas list. */
   const refreshInventory = useCallback(async () => {
@@ -1004,19 +973,35 @@ function renderPanel(props) {
   }, [refreshInventory])
 
   // An external open (agent draw, a file link, the Files tree) navigates this tab.
+  // Keep `previous` untouched when the incoming navigation resolves to the exact
+  // same document (e.g. `{ name: 'canvas-3' }` vs `{ path: 'excalidraw/canvas-3.excalidraw' }`)
+  // so Excalidraw never unmounts and reloads mid-session.
   useEffect(() => {
     if (requestedTarget === null) return
-    setTarget(previous => (targetKey(previous) === targetKey(requestedTarget) ? previous : requestedTarget))
+    setTarget(previous => (
+      isSameCanvasTarget(previous, requestedTarget, inventoryRef.current, loadedDocRef.current?.path)
+        ? previous
+        : requestedTarget
+    ))
   }, [requestedTarget === null ? '' : targetKey(requestedTarget), navigationRevision])
 
-  // Load whenever the selected document changes. A picker name resolves onto the
-  // inventory path when there is one, so a named open and a file-link open read
-  // the same document instead of loading twice.
+  // Load whenever the selected document or session genuinely changes. A picker
+  // name resolves onto the inventory path when there is one, so a named open and
+  // a file-link open read the same document instead of loading twice.
   useEffect(() => {
     const known = target !== null && target.path === undefined
-      ? inventory.canvases.find(entry => entry.name === target.name)
+      ? inventoryRef.current.find(entry => entry.name === target.name)
       : undefined
     const effective = known?.path !== undefined ? { path: known.path } : target
+    if (!shouldReloadDocument({
+      prevLoaded: loadedDocRef.current,
+      nextTarget: effective,
+      nextSessionId: sessionId,
+      canvases: inventoryRef.current,
+    })) {
+      return
+    }
+    loadedDocRef.current = null
     setScene(null)
     void load(effective)
     const label = targetLabel(target)
@@ -1027,7 +1012,7 @@ function renderPanel(props) {
         // A blocked storage write only loses the last-canvas convenience.
       }
     }
-  }, [canvas, load])
+  }, [canvas, sessionId, load])
 
   // Leaving no document selected after the list is known picks the first one.
   useEffect(() => {
@@ -2355,7 +2340,7 @@ function renderPanel(props) {
           className="dxc-icon-button"
           title={t('toolbar.reload')}
           aria-label={t('toolbar.reload')}
-          onClick={() => void load(target)}
+          onClick={() => { loadedDocRef.current = null; void load(target) }}
           disabled={target === null}
         >
           <ReloadIcon size={15} />
