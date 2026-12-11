@@ -1632,7 +1632,7 @@ export async function apply(ctx, config) {
       const prov = metadataList[index]?.provenance
       if (!prov || typeof prov !== 'object') return undefined
       const cleaned = {}
-      for (const key of ['prompt', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt']) {
+      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt']) {
         if (prov[key] !== undefined && prov[key] !== null && prov[key] !== '') cleaned[key] = prov[key]
       }
       if (cleaned.createdAt === undefined) cleaned.createdAt = new Date().toISOString()
@@ -2054,9 +2054,24 @@ export async function apply(ctx, config) {
       if (args.name === undefined || args.name.trim() === '') {
         const listed = await listCanvases(ctx, config, session)
         const canvases = listed.canvases.map(canvas => ({ name: canvas.name, elementCount: canvas.elementCount }))
-        const summary = canvases.length === 0
+        let summary = canvases.length === 0
           ? `No canvases yet in ${listed.folder}. Create one with excalidraw_draw.`
           : `Canvases in ${listed.folder}:\n${canvases.map(canvas => `- ${canvas.name} (${canvas.elementCount} elements)`).join('\n')}`
+        try {
+          const imgCfg = await publicImageConfig(config)
+          const configuredProfiles = [
+            ...(imgCfg.defaultBackend?.configured ? [imgCfg.defaultBackend] : []),
+            ...(imgCfg.profiles ?? []).filter(p => p.configured),
+          ]
+          if (configuredProfiles.length > 0) {
+            const genTarget = imgCfg.resolvedRoles?.generate?.profile ?? 'default'
+            const layerTarget = imgCfg.resolvedRoles?.layering?.profile ?? 'default'
+            const lines = configuredProfiles.map(p => `- ${p.name}: ${p.provider}${p.model ? `/${p.model}` : ''}`)
+            summary += `\n\nImage Backends (roles: generate=${genTarget}, layering=${layerTarget}):\n${lines.join('\n')}`
+          }
+        } catch {
+          // Best-effort backend summary.
+        }
         return { summary, canvases, nodes: [], edges: [] }
       }
       const target = resolveTarget(ctx, config, { name: args.name, session })
@@ -2998,22 +3013,6 @@ export async function apply(ctx, config) {
     const target = resolveTarget(ctx, config, { name: args.name, path: args.path, session })
     const canvas = target.name
 
-    let resolvedBackend
-    try {
-      resolvedBackend = await resolveImageBackend(config, args.profile ?? null)
-    } catch (error) {
-      return { applied: false, status: 400, summary: String(error?.message ?? error), placed: [], failed: [] }
-    }
-    if (!resolvedBackend.configured) {
-      return {
-        applied: false,
-        status: 400,
-        summary: 'No Image Backend is configured. Configure provider, baseUrl, model, and apiKey in the Canvas AI settings (or $DSH_HOME/excalidraw-canvas/image-settings.json), or call an external MCP/image tool and place its output with excalidraw_add_images.',
-        placed: [],
-        failed: [],
-      }
-    }
-
     const requestedMode = String(args.mode ?? '').toLowerCase()
     const items = Array.isArray(args.items) && args.items.length > 0
       ? args.items
@@ -3042,6 +3041,32 @@ export async function apply(ctx, config) {
               role: 'svg_layering',
             }]
             : [])))
+
+    const requiresGemini = ['decompose', 'segment', 'svg_layering', 'inpaint', 'upscale'].includes(requestedMode)
+    const wantsTransparent = args.transparent === true || items.some(entry => entry?.transparent === true)
+    const inferredRole = requiresGemini || wantsTransparent ? 'layering' : 'generate'
+
+    let resolvedBackend
+    try {
+      resolvedBackend = await resolveImageBackend(config, {
+        profile: args.profile ?? null,
+        role: inferredRole,
+        requiresGemini,
+        preferAlpha: wantsTransparent,
+      })
+    } catch (error) {
+      return { applied: false, status: 400, summary: String(error?.message ?? error), placed: [], failed: [] }
+    }
+    if (!resolvedBackend.configured) {
+      return {
+        applied: false,
+        status: 400,
+        summary: 'No Image Backend is configured. Configure provider, baseUrl, model, and apiKey in the Canvas AI settings (or $DSH_HOME/excalidraw-canvas/image-settings.json), or call an external MCP/image tool and place its output with excalidraw_add_images.',
+        placed: [],
+        failed: [],
+      }
+    }
+
     if (items.length === 0) {
       return { applied: false, status: 400, summary: 'Provide either "prompt" or a non-empty "items" array.', placed: [], failed: [] }
     }
@@ -3131,6 +3156,8 @@ export async function apply(ctx, config) {
       canvasKey: target.key,
       source: clientJobId ? 'panel' : 'agent',
       mode: effectiveMode,
+      profile: resolvedBackend.profile ?? null,
+      provider: backend.provider || null,
       imageSize: args.imageSize ?? null,
       prompt: String(args.prompt ?? preparedItems[0]?.prompt ?? preparedItems[0]?.description ?? '').trim().slice(0, 180),
       layerCount: preparedItems.length > 1 ? preparedItems.length : 1,
@@ -3309,6 +3336,7 @@ export async function apply(ctx, config) {
         gap,
         provenance: {
           prompt: svgPrompt,
+          ...(resolvedBackend?.profile ? { profile: resolvedBackend.profile } : {}),
           backend: 'gemini',
           model: generated.model ?? backend.model,
           ...(sourceRef ? { sourceRef } : {}),
@@ -3329,8 +3357,11 @@ export async function apply(ctx, config) {
 
       const textCount = parsedSvg.layers.filter(l => l.kind === 'text').length
       const visualCount = parsedSvg.layers.length - textCount
+      const profileNote = resolvedBackend?.profile
+        ? ` via profile "${resolvedBackend.profile}" (gemini/${generated.model ?? backend.model})`
+        : ''
       const desc = describeOutcome(dispatchOutcome, canvas, {
-        done: `Generated Layered SVG on canvas "${canvas}" inside Layer Frame "${frameName}" (${visualCount} visual slice${visualCount === 1 ? '' : 's'} + ${textCount} editable text layer${textCount === 1 ? '' : 's'}; raw SVG saved at ${savedRawSvg.assetPath}).`,
+        done: `Generated Layered SVG on canvas "${canvas}" inside Layer Frame "${frameName}"${profileNote} (${visualCount} visual slice${visualCount === 1 ? '' : 's'} + ${textCount} editable text layer${textCount === 1 ? '' : 's'}; raw SVG saved at ${savedRawSvg.assetPath}).`,
         failed: 'The open Excalidraw panel refused the Layered SVG placement',
         queued: `Generated Layered SVG (${parsedSvg.layers.length} layers) and queued placement for canvas "${canvas}".`,
       })
@@ -3345,6 +3376,7 @@ export async function apply(ctx, config) {
           layerId: 'LayeredSVG',
           width: Math.round(svgPlan.frameWidth),
           height: Math.round(svgPlan.frameHeight),
+          ...(resolvedBackend?.profile ? { profile: resolvedBackend.profile } : {}),
           backend: 'gemini',
           model: generated.model ?? backend.model,
         }],
@@ -3549,6 +3581,7 @@ export async function apply(ctx, config) {
       generatedSizes.push(dims)
       const provenance = {
         prompt: item.prompt ?? item.description,
+        ...(resolvedBackend?.profile ? { profile: resolvedBackend.profile } : {}),
         backend: outcome.provider ?? backend.provider,
         model: outcome.model ?? backend.model,
         ...(item.layerId ? { layerId: item.layerId } : {}),
@@ -3564,6 +3597,7 @@ export async function apply(ctx, config) {
         layerId: item.layerId ?? null,
         width: dims.width,
         height: dims.height,
+        ...(provenance.profile ? { profile: provenance.profile } : {}),
         backend: provenance.backend,
         model: provenance.model,
       })
@@ -3665,10 +3699,16 @@ export async function apply(ctx, config) {
       frameId: planned.placements[idx + originalOffset]?.frameId ?? null,
     }))
 
+    const arkAlphaNotice = backend.provider === 'ark' && preparedItems.some(entry => entry?.transparent === true)
+      ? ' Note: Volcengine Ark / Seedream does not produce native transparent alpha PNGs; use a Gemini (Nano Banana) profile for true RGBA transparency.'
+      : ''
+    const profileTag = resolvedBackend?.profile ? `profile "${resolvedBackend.profile}" (` : ''
+    const profileClose = resolvedBackend?.profile ? ')' : ''
     const desc = describeOutcome(dispatchOutcome, canvas, {
-      done: `Generated and placed ${placedSummary.length} image${placedSummary.length === 1 ? '' : 's'} on canvas "${canvas}" via ${backend.provider}/${backend.model}`
+      done: `Generated and placed ${placedSummary.length} image${placedSummary.length === 1 ? '' : 's'} on canvas "${canvas}" via ${profileTag}${backend.provider}/${backend.model}${profileClose}`
         + (exportedDirPath ? ` (layers & prompts.json exported to ${args.exportDir})` : '')
-        + (failedSummary.length > 0 ? ` (${failedSummary.length} failed/skipped).` : '.'),
+        + (failedSummary.length > 0 ? ` (${failedSummary.length} failed/skipped).` : '.')
+        + arkAlphaNotice,
       failed: 'The open Excalidraw panel refused the image placement',
       queued: `Generated ${placedSummary.length} image(s) and queued placement for canvas "${canvas}".`,
     })
@@ -3754,7 +3794,10 @@ export async function apply(ctx, config) {
         ],
         description: 'Optional reference image(s) for editing: "selection", { elementId }, { path }, { attachmentId }, or an array.',
       },
-      profile: { type: 'string', description: 'Optional named Image Backend profile override.' },
+      profile: {
+        type: 'string',
+        description: 'Optional Backend Profile override ("default" or a named profile discovered via excalidraw_read). Omit to auto-route by Backend Role: generate for ordinary artwork/redraws, layering for transparent RGBA / svg_layering / decompose / segment / inpaint / upscale.',
+      },
       mode: {
         type: 'string',
         enum: ['single', 'decompose', 'segment', 'svg_layering', 'inpaint', 'upscale'],
@@ -3821,6 +3864,7 @@ export async function apply(ctx, config) {
                 layerId: { type: 'string' },
                 width: { type: 'integer', required: true },
                 height: { type: 'integer', required: true },
+                profile: { type: 'string' },
                 backend: { type: 'string', required: true },
                 model: { type: 'string', required: true },
               },
@@ -3858,6 +3902,7 @@ export async function apply(ctx, config) {
           ...(p.layerId ? { layerId: p.layerId } : {}),
           width: p.width,
           height: p.height,
+          ...(p.profile ? { profile: p.profile } : {}),
           backend: p.backend,
           model: p.model,
         })),

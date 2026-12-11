@@ -720,6 +720,7 @@ function renderPanel(props) {
   const baseSceneRef = useRef(null)
   const syncedFileIdsRef = useRef(new Set())
   const storageSettingsRef = useRef({ storageMode: 'sidecar', imageCompression: 'lossless', webpQuality: 0.9, maxImageDimension: 0 })
+  const imageConfigRef = useRef(null)
   const docFormatRef = useRef('excalidraw')
   const dirtyRef = useRef(null)
   const savedRef = useRef('')
@@ -946,6 +947,9 @@ function renderPanel(props) {
       if (cancelled || !cfg || typeof cfg !== 'object') return
       storageSettingsRef.current = cfg
       void syncPosterFonts(cfg, nudgeTextRedraw)
+    }).catch(() => {})
+    void canvasApi.imageConfig().then(cfg => {
+      if (!cancelled && cfg && typeof cfg === 'object') imageConfigRef.current = cfg
     }).catch(() => {})
     const offFonts = onPosterFontSettingsChange(nextCfg => {
       storageSettingsRef.current = { ...storageSettingsRef.current, ...nextCfg }
@@ -1629,6 +1633,8 @@ function renderPanel(props) {
       canvasName: jobCanvasName,
       source: 'panel',
       mode,
+      profile: descriptor.profile ?? null,
+      profileLabel: descriptor.profileLabel ?? null,
       imageSize: descriptor.imageSize ?? null,
       prompt: String(descriptor.prompt ?? '').trim(),
       layerCount: descriptor.layerCount ?? 1,
@@ -1691,7 +1697,9 @@ function renderPanel(props) {
   }, [dismissGenerationJob, launchGenerationJob])
 
   /** Pixel-locked Hard Mask Inpainting from brush/shape annotations over a Canvas base image. */
-  const inpaintMaskedSelection = useCallback((promptText, anchorMode, maskContext, fillClosedLoops = true) => {
+  const inpaintMaskedSelection = useCallback((promptText, anchorMode, maskContext, fillClosedLoops = true, profileChoice = null) => {
+    const profileOverride = typeof profileChoice?.profile === 'string' ? profileChoice.profile : ''
+    const profileLabel = profileChoice?.label ?? null
     const api = apiRef.current
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null || !maskContext?.baseImageId) return false
@@ -1709,6 +1717,8 @@ function renderPanel(props) {
     launchGenerationJob({
       target: currentTarget,
       mode: 'inpaint',
+      profile: profileOverride || null,
+      profileLabel: profileLabel ?? null,
       prompt: promptText,
       anchor: anchorMode,
       targetIds: [baseImage.id],
@@ -1729,6 +1739,7 @@ function renderPanel(props) {
         return {
           ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
           session: currentSession,
+          ...(profileOverride ? { profile: profileOverride } : {}),
           mode: 'inpaint',
           prompt: promptText,
           reference: { dataBase64: baseBase64, mimeType: baseMime, sourceRef: `element:${baseImage.id}` },
@@ -1743,7 +1754,9 @@ function renderPanel(props) {
   }, [launchGenerationJob])
 
   /** Redraw the active selection via Host `/api/generate` and place beside or replacing it. */
-  const redrawSelection = useCallback((promptText, anchorMode, selectedIds) => {
+  const redrawSelection = useCallback((promptText, anchorMode, selectedIds, profileChoice = null) => {
+    const profileOverride = typeof profileChoice?.profile === 'string' ? profileChoice.profile : ''
+    const profileLabel = profileChoice?.label ?? null
     const api = apiRef.current
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null) return false
@@ -1775,12 +1788,15 @@ function renderPanel(props) {
     launchGenerationJob({
       target: currentTarget,
       mode: 'single',
+      profile: profileOverride || null,
+      profileLabel: profileLabel ?? null,
       prompt: promptText,
       anchor: ids.length > 0 ? anchorMode : 'below',
       targetIds: ids,
       buildPayload: async () => ({
         ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
         session: currentSession,
+        ...(profileOverride ? { profile: profileOverride } : {}),
         prompt: promptText,
         reference: await captureRefPromise,
         anchor: ids.length > 0 ? anchorMode : 'below',
@@ -1809,9 +1825,17 @@ function renderPanel(props) {
       return { elementId: imageElementId }
     })()
 
+    const layeringRole = imageConfigRef.current?.resolvedRoles?.layering
+    const resolvedProfile = layeringRole?.profile ?? null
+    const resolvedLabel = resolvedProfile
+      ? (resolvedProfile === 'default' ? tRef.current('ai.profileDefaultShort') : resolvedProfile)
+      : null
+
     launchGenerationJob({
       target: currentTarget,
       mode: extraPayload.mode ?? 'single',
+      profile: resolvedProfile,
+      profileLabel: resolvedLabel,
       imageSize: extraPayload.imageSize ?? null,
       prompt: '',
       anchor: extraPayload.anchor ?? 'beside',
@@ -2642,6 +2666,11 @@ function renderPanel(props) {
             onOpenCustomLayers={id => setAiPopover({ mode: 'layers', referenceElementId: id })}
             onUpscaleImage={upscaleSelectedImage}
             onSendSelection={() => void sendSelection(3)}
+            onOpenSettings={() => {
+              if (props.onOpenPluginSettings?.() !== true) {
+                setAiSettingsOpen(true)
+              }
+            }}
           />
           <CanvasMinimap apiRef={apiRef} />
         </div>

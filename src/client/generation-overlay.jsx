@@ -203,6 +203,14 @@ export function GenerationOverlay(props) {
                 {!box.compact && (
                   <>
                     <span className="dxc-gen-badge">{badge}</span>
+                    {(job.profileLabel || job.profile) && (
+                      <span
+                        className="dxc-job-profile"
+                        title={job.profileLabel || (job.profile === 'default' ? t('ai.profileDefaultShort') : job.profile)}
+                      >
+                        {job.profileLabel || (job.profile === 'default' ? t('ai.profileDefaultShort') : job.profile)}
+                      </span>
+                    )}
                     {job.prompt && (
                       <p className="dxc-gen-prompt" title={job.prompt}>{job.prompt}</p>
                     )}

@@ -49,7 +49,12 @@ When the user asks for a poster, campaign visual, illustration, or creative artw
    - Call `excalidraw_generate_image` with `prompt`, `aspectRatio`, and `canvas` (or default active canvas).
    - Every placed image records **Image Provenance** in `customData.dshImage`.
    - If the user asks for multiple variations or a poster series, pass `items: [...]` with `placement: "row"` or `"grid"`.
-4. **Soft-bridging when no Image Backend is configured**:
+4. **Multi-Backend Profiles & Two-Role Routing**:
+   - Users can configure multiple **Backend Profiles** (e.g. Volcengine Ark / Doubao Seedream `ark` or OpenAI `gpt-image-1` for primary aesthetics, alongside Gemini Nano Banana 3 for layering and native RGBA transparency) and bind separate defaults to the `generate` and `layering` **Backend Roles**.
+   - **Default automatic routing**: omit `profile` on `excalidraw_generate_image` to let the Host route ordinary artwork & general redraws to `roles.generate` and transparent RGBA / `svg_layering` / `decompose` / `segment` / `inpaint` / `upscale` to `roles.layering` (with automatic Gemini fallback when unpinned).
+   - **Aesthetic-to-layering pipeline**: for high-aesthetic editable posters, first generate the hero artwork with `mode: "single"` (uses `roles.generate`, e.g. Seedream), then clean/segment or convert it via `mode: "segment"` / `mode: "svg_layering"` (automatically switches to `roles.layering`, e.g. Banana 3).
+   - **Explicit profile requests**: when the user asks for a specific provider or model (e.g. "用 Seedream 再出一版" / "用 Banana 3 重绘"), call `excalidraw_read()` (no `name`) to inspect configured profile names and pass `profile: "<name>"` explicitly.
+5. **Soft-bridging when no Image Backend is configured**:
    - If `excalidraw_generate_image` reports no configured Image Backend, check whether another image-generation tool or MCP server is available in your DSH toolset; call it to generate the image, then embed the output onto the canvas with `excalidraw_add_images`.
 
 ### 2. Inspecting & redrawing a selection (`excalidraw_view_selection` → `excalidraw_generate_image`)

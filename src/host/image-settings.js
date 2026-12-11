@@ -19,17 +19,25 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 /** Supported Image Backend provider kinds. */
-export const IMAGE_PROVIDERS = ['openai', 'gemini', 'command']
+export const IMAGE_PROVIDERS = ['openai', 'ark', 'gemini', 'command']
+
+/** Supported capability-based Backend Roles. */
+export const BACKEND_ROLES = ['generate', 'layering']
+
+/** Canonical profile key representing the top-level / platform-managed backend. */
+export const DEFAULT_PROFILE_KEY = 'default'
 
 /** Default API base URLs when a provider is chosen without an explicit baseUrl. */
 export const DEFAULT_BASE_URLS = {
   openai: 'https://api.openai.com/v1',
+  ark: 'https://ark.cn-beijing.volces.com/api/v3',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
 }
 
 /** Default model names when a provider is chosen without an explicit model. */
 export const DEFAULT_MODELS = {
   openai: 'gpt-image-1',
+  ark: 'doubao-seedream-4-5-251128',
   gemini: 'gemini-2.5-flash-image',
 }
 
@@ -116,7 +124,16 @@ function normalizeEntry(raw, fallbackConcurrency = DEFAULT_CONCURRENCY) {
   const apiKey = cleanString(raw?.apiKey)
   const command = normalizeCommand(raw?.command)
   const concurrency = clampConcurrency(raw?.concurrency ?? fallbackConcurrency)
-  return { provider, baseUrl, model, apiKey, command, concurrency }
+  const watermark = provider === 'ark' ? raw?.watermark === true : undefined
+  return {
+    provider,
+    baseUrl,
+    model,
+    apiKey,
+    command,
+    concurrency,
+    ...(watermark !== undefined ? { watermark } : {}),
+  }
 }
 
 function isConfiguredBackend(backend) {
@@ -176,14 +193,45 @@ function backendFromEnv() {
   })
 }
 
+function normalizeRoleTarget(value, namedProfiles) {
+  const raw = cleanString(value)
+  if (raw === '') return null
+  if (raw === DEFAULT_PROFILE_KEY) return DEFAULT_PROFILE_KEY
+  return namedProfiles[raw] ? raw : null
+}
+
+function resolveDefaultEntry(raw, pluginConfig, fileConcurrency) {
+  if (hasTopLevelBackendFields(raw)) {
+    const backend = normalizeEntry(raw, fileConcurrency)
+    return { profileKey: DEFAULT_PROFILE_KEY, backend, configured: isConfiguredBackend(backend), source: 'file' }
+  }
+  const fromConfig = backendFromPluginConfig(pluginConfig)
+  if (fromConfig !== null) {
+    return { profileKey: DEFAULT_PROFILE_KEY, backend: fromConfig, configured: isConfiguredBackend(fromConfig), source: 'config' }
+  }
+  const fromEnv = backendFromEnv()
+  if (fromEnv !== null) {
+    return { profileKey: DEFAULT_PROFILE_KEY, backend: fromEnv, configured: isConfiguredBackend(fromEnv), source: 'env' }
+  }
+  return {
+    profileKey: DEFAULT_PROFILE_KEY,
+    backend: { provider: '', baseUrl: '', model: '', apiKey: '', command: null, concurrency: fileConcurrency },
+    configured: false,
+    source: 'none',
+  }
+}
+
 /**
  * Resolve the active Image Backend fresh from disk on every call.
  * Precedence: `$DSH_HOME` JSON file > plugin `Config` > environment variables.
  *
+ * Accepts either a legacy profile-name string or a structured options object:
+ * `{ profile, role, requiresGemini, preferAlpha }`.
+ *
  * @param pluginConfig - resolved DSH plugin config.
- * @param profileOverride - optional named profile to select for this call.
+ * @param profileOrOptions - optional named profile string or role routing options.
  */
-export async function resolveImageBackend(pluginConfig = {}, profileOverride = null) {
+export async function resolveImageBackend(pluginConfig = {}, profileOrOptions = null) {
   const file = settingsFilePath()
   const raw = await readRawSettingsFile(file)
   const rawProfiles = raw?.profiles && typeof raw.profiles === 'object' && !Array.isArray(raw.profiles)
@@ -193,102 +241,146 @@ export async function resolveImageBackend(pluginConfig = {}, profileOverride = n
 
   const namedProfiles = {}
   for (const [name, entry] of Object.entries(rawProfiles)) {
-    if (typeof name === 'string' && name.trim() !== '' && entry && typeof entry === 'object') {
-      namedProfiles[name] = normalizeEntry(entry, fileConcurrency)
+    const trimmed = typeof name === 'string' ? name.trim() : ''
+    if (trimmed !== '' && trimmed !== DEFAULT_PROFILE_KEY && entry && typeof entry === 'object') {
+      namedProfiles[trimmed] = normalizeEntry(entry, fileConcurrency)
     }
   }
 
-  const wantedProfile = cleanString(profileOverride)
-  if (wantedProfile !== '') {
-    if (namedProfiles[wantedProfile]) {
-      const backend = namedProfiles[wantedProfile]
-      return {
-        configured: isConfiguredBackend(backend),
-        source: 'file',
-        activeProfile: wantedProfile,
-        concurrency: backend.concurrency,
-        backend,
-        profiles: namedProfiles,
-        file,
-      }
-    }
-    throw new Error(`image backend profile "${wantedProfile}" does not exist`)
-  }
-
+  const defaultEntry = resolveDefaultEntry(raw, pluginConfig, fileConcurrency)
   const activeProfile = typeof raw?.activeProfile === 'string'
     && raw.activeProfile.trim() !== ''
     && namedProfiles[raw.activeProfile.trim()]
     ? raw.activeProfile.trim()
     : null
-
-  if (activeProfile !== null || hasTopLevelBackendFields(raw)) {
-    const backend = activeProfile !== null
-      ? namedProfiles[activeProfile]
-      : normalizeEntry(raw, fileConcurrency)
-    return {
-      configured: isConfiguredBackend(backend),
-      source: 'file',
-      activeProfile,
-      concurrency: backend.concurrency,
-      backend,
-      profiles: namedProfiles,
-      file,
-    }
+  const roles = {
+    generate: normalizeRoleTarget(raw?.roles?.generate, namedProfiles),
+    layering: normalizeRoleTarget(raw?.roles?.layering, namedProfiles),
   }
 
-  const fromConfig = backendFromPluginConfig(pluginConfig)
-  if (fromConfig !== null) {
-    return {
-      configured: isConfiguredBackend(fromConfig),
-      source: 'config',
-      activeProfile: null,
-      concurrency: fromConfig.concurrency,
-      backend: fromConfig,
-      profiles: namedProfiles,
-      file,
+  const entryOf = (key) => {
+    if (key === DEFAULT_PROFILE_KEY) return defaultEntry
+    if (namedProfiles[key]) {
+      const backend = namedProfiles[key]
+      return { profileKey: key, backend, configured: isConfiguredBackend(backend), source: 'file' }
     }
+    return null
   }
 
-  const fromEnv = backendFromEnv()
-  if (fromEnv !== null) {
-    return {
-      configured: isConfiguredBackend(fromEnv),
-      source: 'env',
-      activeProfile: null,
-      concurrency: fromEnv.concurrency,
-      backend: fromEnv,
-      profiles: namedProfiles,
-      file,
-    }
-  }
+  const legacyActiveEntry = () => (activeProfile !== null ? entryOf(activeProfile) : defaultEntry)
 
-  return {
-    configured: false,
-    source: 'none',
-    activeProfile: null,
-    concurrency: fileConcurrency,
-    backend: { provider: '', baseUrl: '', model: '', apiKey: '', command: null, concurrency: fileConcurrency },
+  const opts = typeof profileOrOptions === 'string'
+    ? { profile: profileOrOptions }
+    : (profileOrOptions && typeof profileOrOptions === 'object' ? profileOrOptions : {})
+  const explicitProfile = cleanString(opts.profile)
+  const role = BACKEND_ROLES.includes(opts.role) ? opts.role : null
+  const requiresGemini = opts.requiresGemini === true
+  const preferAlpha = opts.preferAlpha === true
+
+  const pack = (chosen, fallbackUsed = false) => ({
+    configured: chosen.configured,
+    source: chosen.source,
+    activeProfile: chosen.profileKey === DEFAULT_PROFILE_KEY ? null : chosen.profileKey,
+    profile: chosen.profileKey,
+    role,
+    fallbackUsed,
+    concurrency: chosen.backend.concurrency,
+    backend: chosen.backend,
     profiles: namedProfiles,
+    roles,
+    defaultEntry,
     file,
+  })
+
+  if (explicitProfile !== '') {
+    const chosen = entryOf(explicitProfile)
+    if (chosen === null) {
+      throw new Error(`image backend profile "${explicitProfile}" does not exist`)
+    }
+    if (requiresGemini && chosen.configured && chosen.backend.provider !== 'gemini') {
+      throw new Error(
+        `Backend profile "${chosen.profileKey}" uses provider "${chosen.backend.provider}", `
+        + 'but this mode requires a Gemini (Nano Banana) profile. Choose a Gemini profile or leave profile unset for automatic role routing.',
+      )
+    }
+    return pack(chosen, false)
   }
+
+  let chosen = role !== null && roles[role] !== null
+    ? (entryOf(roles[role]) ?? legacyActiveEntry())
+    : legacyActiveEntry()
+  let fallbackUsed = false
+
+  // When unpinned, prefer a configured compatible profile if the primary role target lacks the capability.
+  const candidateKeys = [
+    ...(roles.layering ? [roles.layering] : []),
+    ...(roles.generate ? [roles.generate] : []),
+    DEFAULT_PROFILE_KEY,
+    ...Object.keys(namedProfiles),
+  ]
+  const uniqueCandidateEntries = []
+  const seenKeys = new Set()
+  for (const key of candidateKeys) {
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const entry = entryOf(key)
+    if (entry && entry.configured) uniqueCandidateEntries.push(entry)
+  }
+
+  if (requiresGemini && (!chosen.configured || chosen.backend.provider !== 'gemini')) {
+    const geminiFallback = uniqueCandidateEntries.find(entry => entry.backend.provider === 'gemini')
+    if (geminiFallback) {
+      chosen = geminiFallback
+      fallbackUsed = true
+    }
+  } else if (preferAlpha && (!chosen.configured || (chosen.backend.provider !== 'gemini' && chosen.backend.provider !== 'openai'))) {
+    const alphaFallback = uniqueCandidateEntries.find(entry => entry.backend.provider === 'gemini')
+      ?? uniqueCandidateEntries.find(entry => entry.backend.provider === 'openai')
+    if (alphaFallback) {
+      chosen = alphaFallback
+      fallbackUsed = true
+    }
+  }
+
+  return pack(chosen, fallbackUsed)
 }
 
-/** Browser-safe public summary of Image Backend configuration (never exposes raw secrets). */
-export async function publicImageConfig(pluginConfig = {}) {
-  const resolved = await resolveImageBackend(pluginConfig)
-  const { backend } = resolved
-  const profiles = Object.entries(resolved.profiles).map(([name, entry]) => ({
+function sanitizeProfileSummary(name, entry, extra = {}) {
+  return {
     name,
     provider: entry.provider,
     baseUrl: entry.baseUrl,
     model: entry.model,
     command: entry.command,
     concurrency: entry.concurrency,
+    ...(entry.provider === 'ark' ? { watermark: entry.watermark === true } : {}),
+    configured: isConfiguredBackend(entry),
     hasApiKey: entry.apiKey !== '',
     apiKeyPreview: maskApiKey(entry.apiKey),
-  }))
+    ...extra,
+  }
+}
+
+/** Browser-safe public summary of Image Backend configuration (never exposes raw secrets). */
+export async function publicImageConfig(pluginConfig = {}) {
+  const resolved = await resolveImageBackend(pluginConfig)
+  const resolvedGenerate = await resolveImageBackend(pluginConfig, { role: 'generate' })
+  const resolvedLayering = await resolveImageBackend(pluginConfig, { role: 'layering', requiresGemini: true })
+  const resolvedTransparent = await resolveImageBackend(pluginConfig, { role: 'layering', preferAlpha: true })
+  const { backend, defaultEntry } = resolved
+  const profiles = Object.entries(resolved.profiles).map(([name, entry]) => sanitizeProfileSummary(name, entry))
+  const defaultBackend = sanitizeProfileSummary(DEFAULT_PROFILE_KEY, defaultEntry.backend, {
+    source: defaultEntry.source,
+  })
+  const summarizeRole = (r) => ({
+    profile: r.profile,
+    provider: r.backend.provider,
+    model: r.backend.model,
+    configured: r.configured,
+    fallbackUsed: r.fallbackUsed === true,
+  })
   return {
-    configured: resolved.configured,
+    configured: resolved.configured || resolvedGenerate.configured || resolvedLayering.configured || resolvedTransparent.configured,
     source: resolved.source,
     activeProfile: resolved.activeProfile,
     concurrency: resolved.concurrency,
@@ -300,6 +392,13 @@ export async function publicImageConfig(pluginConfig = {}) {
     },
     hasApiKey: backend.apiKey !== '',
     apiKeyPreview: maskApiKey(backend.apiKey),
+    defaultBackend,
+    roles: resolved.roles,
+    resolvedRoles: {
+      generate: summarizeRole(resolvedGenerate),
+      layering: summarizeRole(resolvedLayering),
+      transparent: summarizeRole(resolvedTransparent),
+    },
     profiles,
   }
 }
@@ -330,6 +429,9 @@ function applyEntryPatch(existing, patch) {
   if (patch.concurrency !== undefined) {
     next.concurrency = clampConcurrency(patch.concurrency)
   }
+  if (patch.watermark !== undefined) {
+    next.watermark = patch.watermark === true
+  }
   return next
 }
 
@@ -344,26 +446,43 @@ export async function saveImageConfig(patch = {}, pluginConfig = {}) {
     const next = { ...existing }
     const profiles = { ...(existing.profiles && typeof existing.profiles === 'object' ? existing.profiles : {}) }
 
+    const nextRoles = {
+      ...(existing.roles && typeof existing.roles === 'object' && !Array.isArray(existing.roles) ? existing.roles : {}),
+    }
+
     if (typeof patch.deleteProfile === 'string' && patch.deleteProfile.trim() !== '') {
       const target = patch.deleteProfile.trim()
+      if (target === DEFAULT_PROFILE_KEY) {
+        throw new Error('cannot delete the default top-level backend configuration')
+      }
       delete profiles[target]
       if (next.activeProfile === target) next.activeProfile = null
+      for (const roleKey of BACKEND_ROLES) {
+        if (nextRoles[roleKey] === target) nextRoles[roleKey] = null
+      }
       next.profiles = profiles
+      if (Object.keys(nextRoles).length > 0) next.roles = nextRoles
     } else if (typeof patch.profileName === 'string' && patch.profileName.trim() !== '') {
       const name = patch.profileName.trim()
-      profiles[name] = applyEntryPatch(profiles[name], patch)
-      next.profiles = profiles
-      if (patch.activate === true) next.activeProfile = name
+      if (name === DEFAULT_PROFILE_KEY) {
+        const mergedTop = applyEntryPatch(next, patch)
+        Object.assign(next, mergedTop)
+        if (patch.activate === true) next.activeProfile = null
+      } else {
+        profiles[name] = applyEntryPatch(profiles[name], patch)
+        next.profiles = profiles
+        if (patch.activate === true) next.activeProfile = name
+      }
     } else {
       // Editing top-level fields (or switching activeProfile).
-      const hasFieldPatch = ['provider', 'baseUrl', 'model', 'apiKey', 'clearApiKey', 'command', 'concurrency']
+      const hasFieldPatch = ['provider', 'baseUrl', 'model', 'apiKey', 'clearApiKey', 'command', 'concurrency', 'watermark']
         .some(key => patch[key] !== undefined)
       if (hasFieldPatch) {
         const mergedTop = applyEntryPatch(next, patch)
         Object.assign(next, mergedTop)
       }
       if (patch.activeProfile !== undefined) {
-        if (patch.activeProfile === null || patch.activeProfile === '') {
+        if (patch.activeProfile === null || patch.activeProfile === '' || patch.activeProfile === DEFAULT_PROFILE_KEY) {
           next.activeProfile = null
         } else {
           const wanted = String(patch.activeProfile).trim()
@@ -371,6 +490,23 @@ export async function saveImageConfig(patch = {}, pluginConfig = {}) {
           next.activeProfile = wanted
         }
       }
+    }
+
+    if (patch.roles && typeof patch.roles === 'object' && !Array.isArray(patch.roles)) {
+      for (const roleKey of BACKEND_ROLES) {
+        if (patch.roles[roleKey] === undefined) continue
+        const rawTarget = patch.roles[roleKey]
+        if (rawTarget === null || String(rawTarget).trim() === '') {
+          nextRoles[roleKey] = null
+        } else {
+          const targetName = String(rawTarget).trim()
+          if (targetName !== DEFAULT_PROFILE_KEY && !profiles[targetName]) {
+            throw new Error(`image backend profile "${targetName}" does not exist for role "${roleKey}"`)
+          }
+          nextRoles[roleKey] = targetName
+        }
+      }
+      next.roles = nextRoles
     }
 
     const dir = dirname(file)
@@ -393,20 +529,34 @@ export function normalizeOpenAiBaseUrl(baseUrl) {
     .replace(/\/images\/(?:generations|edits)$/i, '')
 }
 
+async function probeBearerModels(baseUrl, apiKey, signal) {
+  const base = normalizeOpenAiBaseUrl(baseUrl)
+  const res = await fetch(`${base}/models`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${apiKey}` },
+    signal,
+  })
+  return { base, res }
+}
+
 /** Run a lightweight non-destructive connectivity/auth probe against an Image Backend. */
 export async function testImageBackend(pluginConfig = {}, options = {}) {
-  const resolved = await resolveImageBackend(pluginConfig, options.profile ?? null)
+  // Never inherit an existing saved API key when probing an unsaved new profile draft.
+  const baseBackend = options.isNew === true
+    ? { provider: '', baseUrl: '', model: '', apiKey: '', command: null, concurrency: DEFAULT_CONCURRENCY }
+    : (await resolveImageBackend(pluginConfig, options.profile ?? null)).backend
   const candidate = {
-    ...resolved.backend,
+    ...baseBackend,
     ...(options.provider ? { provider: normalizeProvider(options.provider) } : {}),
     ...(options.baseUrl !== undefined && cleanString(options.baseUrl) !== '' ? { baseUrl: cleanString(options.baseUrl) } : {}),
     ...(options.model !== undefined && cleanString(options.model) !== '' ? { model: cleanString(options.model) } : {}),
     ...(typeof options.apiKey === 'string' && options.apiKey.trim() !== '' ? { apiKey: options.apiKey.trim() } : {}),
     ...(options.command ? { command: normalizeCommand(options.command) } : {}),
+    ...(options.watermark !== undefined ? { watermark: options.watermark === true } : {}),
   }
 
   if (!IMAGE_PROVIDERS.includes(candidate.provider)) {
-    return { ok: false, message: 'No Image Backend is configured yet (choose openai, gemini, or command).' }
+    return { ok: false, message: 'No Image Backend is configured yet (choose openai, ark, gemini, or command).' }
   }
 
   if (candidate.provider === 'command') {
@@ -449,14 +599,28 @@ export async function testImageBackend(pluginConfig = {}, options = {}) {
       return { ok: false, provider: 'gemini', status: res.status, message: `Gemini probe returned HTTP ${res.status}${detail ? `: ${detail}` : ''}` }
     }
 
+    const { base, res } = await probeBearerModels(candidate.baseUrl, candidate.apiKey, controller.signal)
+    if (candidate.provider === 'ark') {
+      if (res.ok) {
+        return { ok: true, provider: 'ark', status: res.status, message: `Volcengine Ark endpoint "${base}" authenticated.` }
+      }
+      if (res.status === 401 || res.status === 403) {
+        const detail = (await res.text().catch(() => '')).slice(0, 200)
+        return { ok: false, provider: 'ark', status: res.status, message: `Volcengine Ark authentication failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}` }
+      }
+      if (res.status === 404 || res.status === 405) {
+        return {
+          ok: true,
+          provider: 'ark',
+          status: res.status,
+          message: `Volcengine Ark endpoint "${base}" is reachable (HTTP ${res.status} on /models is normal for Ark endpoints; save and run a generation to verify model "${candidate.model}").`,
+        }
+      }
+      const detail = (await res.text().catch(() => '')).slice(0, 200)
+      return { ok: false, provider: 'ark', status: res.status, message: `Volcengine Ark probe returned HTTP ${res.status}${detail ? `: ${detail}` : ''}` }
+    }
+
     // openai-compatible (including Phalanx gateway paths)
-    const base = normalizeOpenAiBaseUrl(candidate.baseUrl)
-    const url = `${base}/models`
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${candidate.apiKey}` },
-      signal: controller.signal,
-    })
     if (res.ok) {
       return { ok: true, provider: 'openai', status: res.status, message: `OpenAI-compatible endpoint "${base}" authenticated.` }
     }

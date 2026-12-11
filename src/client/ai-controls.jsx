@@ -10,16 +10,19 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { canvasApi } from './api.js'
 import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
 import { computeSelectionToolbarState } from './selection-toolbar.js'
+import { computeBackendSelectorState, PROVIDER_SHORT } from './backend-selector.js'
 import { onThemePreferenceStored, readThemePreference, storeThemePreference } from './theme-preference.js'
 import { emitPosterFontSettingsChange } from './poster-fonts.js'
 
 const RATIOS = ['1:1', '4:5', '3:4', '4:3', '16:9', '9:16']
 const DEFAULT_URLS = {
   openai: 'https://api.openai.com/v1',
+  ark: 'https://ark.cn-beijing.volces.com/api/v3',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
 }
 const DEFAULT_MODELS = {
   openai: 'gpt-image-1',
+  ark: 'doubao-seedream-4-5-251128',
   gemini: 'gemini-2.5-flash-image',
 }
 
@@ -63,10 +66,18 @@ export function AiGeneratePopover(props) {
     void canvasApi.imageConfig().then(data => {
       if (cancelled) return
       setConfig(data)
-      setProfile(data.activeProfile ?? '')
     }).catch(() => {})
     return () => { cancelled = true }
   }, [])
+
+  const selector = computeBackendSelectorState({
+    config,
+    mode,
+    transparent: mode === 'single' ? transparent : (mode === 'layers'),
+    selectedProfile: profile,
+    defaultLabel: t('ai.profileDefaultShort'),
+    autoFormatter: label => t('ai.profileAuto').replace('{label}', label),
+  })
 
   const submit = useCallback(async () => {
     if (busy || !target) return
@@ -104,6 +115,8 @@ export function AiGeneratePopover(props) {
       onSubmitJob({
         target,
         mode: jobMode,
+        profile: selector.effectiveProfile,
+        profileLabel: selector.effectiveLabel,
         prompt: trimmed,
         aspectRatio: ratio,
         layerCount,
@@ -129,7 +142,7 @@ export function AiGeneratePopover(props) {
     } finally {
       setBusy(false)
     }
-  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, referenceElementId, sessionId, t, target, transparent])
+  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, referenceElementId, selector.effectiveLabel, selector.effectiveProfile, sessionId, t, target, transparent])
 
   return (
     <div className="dxc-ai-popover" role="dialog" aria-label={t('ai.title')}>
@@ -205,15 +218,24 @@ export function AiGeneratePopover(props) {
             <span>{t('ai.includePreview')}</span>
           </label>
         )}
-        {config && (config.profiles?.length ?? 0) > 0 && (
-          <select className="dxc-select" aria-label={t('ai.profile')} value={profile} onChange={e => setProfile(e.target.value)}>
-            <option value="">{t('ai.profileDefault')}</option>
-            {config.profiles.map(p => (
-              <option key={p.name} value={p.name}>{p.name} ({p.provider})</option>
+        {config?.configured === true && (
+          <select
+            className="dxc-select dxc-ai-select-compact"
+            aria-label={t('ai.profile')}
+            title={selector.effectiveModel ? `${selector.effectiveLabel} · ${selector.effectiveModel}` : selector.effectiveLabel}
+            value={profile}
+            onChange={e => setProfile(e.target.value)}
+          >
+            {selector.options.map(opt => (
+              <option key={opt.value || '__auto__'} value={opt.value}>{opt.label}</option>
             ))}
           </select>
         )}
       </div>
+
+      {selector.warnArkTransparent && (
+        <div className="dxc-ai-warn">{t('ai.arkTransparentHint')}</div>
+      )}
 
       <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
         <button type="button" className="dxc-button dxc-quiet" onClick={onClose}>{t('prompt.cancel')}</button>
@@ -230,9 +252,12 @@ export function AiGeneratePopover(props) {
   )
 }
 
-/** Shared Image Backend form (`openai`, `gemini`, `command`) used by both DSH Plugin Settings and the fallback modal. */
+/** Shared Image Backend form (`openai`, `ark`, `gemini`, `command`) used by both DSH Plugin Settings and the fallback modal. */
 export function ImageSettingsForm(props) {
   const { t, onSaved, onAfterSave, variant = 'modal' } = props
+  const [config, setConfig] = useState(null)
+  const [editorTarget, setEditorTarget] = useState(null) // null | { mode: 'new' } | { mode: 'edit', key: string }
+  const [newName, setNewName] = useState('')
   const [provider, setProvider] = useState('openai')
   const [baseUrl, setBaseUrl] = useState(DEFAULT_URLS.openai)
   const [model, setModel] = useState(DEFAULT_MODELS.openai)
@@ -241,56 +266,86 @@ export function ImageSettingsForm(props) {
   const [executable, setExecutable] = useState('')
   const [argsText, setArgsText] = useState('')
   const [concurrency, setConcurrency] = useState(3)
-  const [profileName, setProfileName] = useState('')
-  const [profiles, setProfiles] = useState([])
-  const [activeProfile, setActiveProfile] = useState('')
+  const [watermark, setWatermark] = useState(false)
   const [probe, setProbe] = useState(null)
   const [busy, setBusy] = useState(false)
   const baselineRef = useRef(null)
 
-  const hydrateFromConfig = useCallback((data) => {
-    const nextProvider = data.active?.provider || 'openai'
-    const nextBaseUrl = data.active?.baseUrl || DEFAULT_URLS[nextProvider] || ''
-    const nextModel = data.active?.model || DEFAULT_MODELS[nextProvider] || ''
-    const nextExecutable = data.active?.command?.executable || ''
-    const nextArgsText = (data.active?.command?.args ?? []).join(' ')
-    const nextConcurrency = data.concurrency ?? 3
+  const openEditorForEntry = useCallback((key, entry) => {
+    const nextProvider = entry?.provider || 'openai'
+    const nextBaseUrl = entry?.baseUrl || DEFAULT_URLS[nextProvider] || ''
+    const nextModel = entry?.model || DEFAULT_MODELS[nextProvider] || ''
+    const nextExecutable = entry?.command?.executable || ''
+    const nextArgsText = (entry?.command?.args ?? []).join(' ')
+    const nextConcurrency = entry?.concurrency ?? 3
+    const nextWatermark = entry?.watermark === true
+    setEditorTarget({ mode: 'edit', key })
+    setNewName('')
     setProvider(nextProvider)
     setBaseUrl(nextBaseUrl)
     setModel(nextModel)
     setApiKey('')
-    setKeyPreview(data.apiKeyPreview || '')
+    setKeyPreview(entry?.apiKeyPreview || '')
     setExecutable(nextExecutable)
     setArgsText(nextArgsText)
     setConcurrency(nextConcurrency)
-    setProfiles(data.profiles ?? [])
-    setActiveProfile(data.activeProfile ?? '')
+    setWatermark(nextWatermark)
+    setProbe(null)
     baselineRef.current = {
+      key,
       provider: nextProvider,
       baseUrl: nextBaseUrl,
       model: nextModel,
       executable: nextExecutable,
       argsText: nextArgsText,
       concurrency: nextConcurrency,
-      activeProfile: data.activeProfile ?? '',
+      watermark: nextWatermark,
     }
   }, [])
+
+  const openNewEditor = useCallback(() => {
+    setEditorTarget({ mode: 'new' })
+    setNewName('')
+    setProvider('ark')
+    setBaseUrl(DEFAULT_URLS.ark)
+    setModel(DEFAULT_MODELS.ark)
+    setApiKey('')
+    setKeyPreview('')
+    setExecutable('')
+    setArgsText('')
+    setConcurrency(3)
+    setWatermark(false)
+    setProbe(null)
+    baselineRef.current = null
+  }, [])
+
+  const hydrateFromConfig = useCallback((data, autoOpenIfEmpty = false) => {
+    setConfig(data)
+    const hasAnyConfigured = data?.configured === true || (data?.profiles ?? []).length > 0
+    if (autoOpenIfEmpty && !hasAnyConfigured) {
+      openEditorForEntry('default', data?.defaultBackend ?? data?.active ?? null)
+    }
+  }, [openEditorForEntry])
 
   useEffect(() => {
     let cancelled = false
     void canvasApi.imageConfig().then(data => {
-      if (!cancelled) hydrateFromConfig(data)
+      if (!cancelled) hydrateFromConfig(data, true)
     }).catch(() => {})
     return () => { cancelled = true }
   }, [hydrateFromConfig])
 
   const onProviderChange = useCallback((next) => {
     setProvider(next)
-    if (next === 'openai' || next === 'gemini') {
-      if (baseUrl === '' || baseUrl === DEFAULT_URLS.openai || baseUrl === DEFAULT_URLS.gemini) {
+    if (DEFAULT_URLS[next]) {
+      const knownDefaults = Object.values(DEFAULT_URLS)
+      if (baseUrl === '' || knownDefaults.includes(baseUrl)) {
         setBaseUrl(DEFAULT_URLS[next])
       }
-      if (model === '' || model === DEFAULT_MODELS.openai || model === DEFAULT_MODELS.gemini) {
+    }
+    if (DEFAULT_MODELS[next]) {
+      const knownModels = Object.values(DEFAULT_MODELS)
+      if (model === '' || knownModels.includes(model)) {
         setModel(DEFAULT_MODELS[next])
       }
     }
@@ -299,15 +354,11 @@ export function ImageSettingsForm(props) {
   /** Build a minimal partial patch containing ONLY fields modified by the user. */
   const buildPatch = useCallback((full = false) => {
     const base = baselineRef.current
-    const targetProfile = profileName.trim() !== '' ? profileName.trim() : activeProfile
-    const creatingNew = profileName.trim() !== '' && profileName.trim() !== activeProfile
+    const creatingNew = editorTarget?.mode === 'new'
+    const targetProfile = creatingNew ? newName.trim() : (editorTarget?.key || 'default')
     const sendAll = full || creatingNew || base === null
 
-    const patch = {}
-    if (targetProfile !== '') {
-      patch.profileName = targetProfile
-      if (creatingNew) patch.activate = true
-    }
+    const patch = { profileName: targetProfile }
     if (sendAll || provider !== base.provider) patch.provider = provider
     const nextConc = Number(concurrency) || 3
     if (sendAll || nextConc !== base.concurrency) patch.concurrency = nextConc
@@ -323,65 +374,79 @@ export function ImageSettingsForm(props) {
     } else {
       if (sendAll || baseUrl.trim() !== base.baseUrl) patch.baseUrl = baseUrl.trim()
       if (sendAll || model.trim() !== base.model) patch.model = model.trim()
+      if (provider === 'ark' && (sendAll || watermark !== base.watermark)) patch.watermark = watermark
       // Only send apiKey if the user typed a new value; blank preserves existing/rotated token on disk.
       if (apiKey.trim() !== '') patch.apiKey = apiKey.trim()
     }
     return patch
-  }, [activeProfile, apiKey, argsText, baseUrl, concurrency, executable, model, profileName, provider])
+  }, [apiKey, argsText, baseUrl, concurrency, editorTarget, executable, model, newName, provider, watermark])
 
   const handleSave = useCallback(async () => {
+    if (editorTarget?.mode === 'new' && newName.trim() === '') {
+      setProbe({ ok: false, message: t('ai.cfgProfileNameRequired') })
+      return
+    }
     setBusy(true)
     setProbe(null)
     try {
       const updated = await canvasApi.saveImageConfig(buildPatch(false))
-      hydrateFromConfig(updated)
-      setProfileName('')
+      hydrateFromConfig(updated, false)
+      setEditorTarget(null)
+      setNewName('')
       setProbe({ ok: true, message: t('ai.cfgSaved') })
       onSaved?.(t('ai.cfgSaved'))
-      onAfterSave?.()
+      if (variant === 'modal') onAfterSave?.()
     } catch (error) {
       setProbe({ ok: false, message: error.message })
     } finally {
       setBusy(false)
     }
-  }, [buildPatch, hydrateFromConfig, onAfterSave, onSaved, t])
+  }, [buildPatch, editorTarget, hydrateFromConfig, newName, onAfterSave, onSaved, t, variant])
 
-  const handleTest = useCallback(async () => {
+  const handleTest = useCallback(async (profileKey = null) => {
     setBusy(true)
     setProbe({ ok: null, message: t('ai.cfgTesting') })
     try {
-      const res = await canvasApi.testImageConfig({
-        ...buildPatch(true),
-        ...(activeProfile !== '' ? { profile: activeProfile } : {}),
-      })
+      const body = profileKey !== null
+        ? { profile: profileKey }
+        : {
+          ...buildPatch(true),
+          ...(editorTarget?.mode === 'new' ? { isNew: true } : { profile: editorTarget?.key || 'default' }),
+        }
+      const res = await canvasApi.testImageConfig(body)
       setProbe(res)
     } catch (error) {
       setProbe({ ok: false, message: error.message })
     } finally {
       setBusy(false)
     }
-  }, [activeProfile, buildPatch, t])
+  }, [buildPatch, editorTarget, t])
 
-  const handleSwitchProfile = useCallback(async (nextName) => {
+  const handleRoleChange = useCallback(async (roleKey, targetName) => {
     setBusy(true)
     setProbe(null)
     try {
-      const updated = await canvasApi.saveImageConfig({ activeProfile: nextName === '' ? null : nextName })
-      hydrateFromConfig(updated)
+      const updated = await canvasApi.saveImageConfig({
+        roles: { [roleKey]: targetName === '' ? null : targetName },
+      })
+      hydrateFromConfig(updated, false)
+      setProbe({ ok: true, message: t('ai.cfgRoleSaved') })
+      onSaved?.(t('ai.cfgRoleSaved'))
     } catch (error) {
       setProbe({ ok: false, message: error.message })
     } finally {
       setBusy(false)
     }
-  }, [hydrateFromConfig])
+  }, [hydrateFromConfig, onSaved, t])
 
-  const handleDeleteProfile = useCallback(async () => {
-    if (activeProfile === '') return
+  const handleDeleteProfile = useCallback(async (profileKey) => {
+    if (!profileKey || profileKey === 'default') return
     setBusy(true)
     setProbe(null)
     try {
-      const updated = await canvasApi.saveImageConfig({ deleteProfile: activeProfile })
-      hydrateFromConfig(updated)
+      const updated = await canvasApi.saveImageConfig({ deleteProfile: profileKey })
+      hydrateFromConfig(updated, false)
+      if (editorTarget?.mode === 'edit' && editorTarget.key === profileKey) setEditorTarget(null)
       setProbe({ ok: true, message: t('ai.cfgProfileDeleted') })
       onSaved?.(t('ai.cfgProfileDeleted'))
     } catch (error) {
@@ -389,115 +454,222 @@ export function ImageSettingsForm(props) {
     } finally {
       setBusy(false)
     }
-  }, [activeProfile, hydrateFromConfig, onSaved, t])
+  }, [editorTarget, hydrateFromConfig, onSaved, t])
+
+  const profiles = config?.profiles ?? []
+  const defaultEntry = config?.defaultBackend ?? null
+  const roles = config?.roles ?? { generate: null, layering: null }
+  const roleChoices = [
+    ...(defaultEntry ? [{ key: 'default', label: `${t('ai.profileDefaultShort')}${defaultEntry.model ? ` · ${defaultEntry.model}` : ''}` }] : []),
+    ...profiles.map(p => ({ key: p.name, label: `${p.name} (${PROVIDER_SHORT[p.provider] || p.provider}${p.model ? ` · ${p.model}` : ''})` })),
+  ]
+  const allRows = [
+    ...(defaultEntry ? [{ ...defaultEntry, key: 'default', displayName: t('ai.profileDefault'), removable: false }] : []),
+    ...profiles.map(p => ({ ...p, key: p.name, displayName: p.name, removable: true })),
+  ]
 
   return (
     <div className={variant === 'page' ? 'dxc-settings-form' : 'dxc-ai-form'}>
-      {profiles.length > 0 && (
-        <div className="dxc-ai-field">
-          <label>{t('ai.profile')}</label>
-          <div className="dxc-ai-row">
-            <select
-              className="dxc-select"
-              style={{ flex: '1 1 auto' }}
-              value={activeProfile}
-              onChange={e => void handleSwitchProfile(e.target.value)}
-            >
-              <option value="">{t('ai.profileDefault')}</option>
-              {profiles.map(p => <option key={p.name} value={p.name}>{p.name} ({p.provider})</option>)}
-            </select>
-            {activeProfile !== '' && (
-              <button
-                type="button"
-                className="dxc-button dxc-quiet"
+      {roleChoices.length > 0 && (
+        <div className="dxc-roles-box">
+          <div className="dxc-settings-section-head">
+            <strong>{t('ai.cfgRolesTitle')}</strong>
+            <span>{t('ai.cfgRolesHint')}</span>
+          </div>
+          <div className="dxc-roles-grid">
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgRoleGenerate')}</label>
+              <select
+                className="dxc-select"
                 disabled={busy}
-                onClick={() => void handleDeleteProfile()}
+                value={roles.generate ?? ''}
+                onChange={e => void handleRoleChange('generate', e.target.value)}
               >
-                {t('ai.cfgDeleteProfile')}
-              </button>
-            )}
+                <option value="">{t('ai.cfgRoleAuto')}</option>
+                {roleChoices.map(opt => <option key={opt.key} value={opt.key}>{opt.label}</option>)}
+              </select>
+            </div>
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgRoleLayering')}</label>
+              <select
+                className="dxc-select"
+                disabled={busy}
+                value={roles.layering ?? ''}
+                onChange={e => void handleRoleChange('layering', e.target.value)}
+              >
+                <option value="">{t('ai.cfgRoleAuto')}</option>
+                {roleChoices.map(opt => <option key={opt.key} value={opt.key}>{opt.label}</option>)}
+              </select>
+            </div>
           </div>
         </div>
       )}
 
-      <div className="dxc-ai-field">
-        <label>{t('ai.cfgProvider')}</label>
-        <select className="dxc-select" value={provider} onChange={e => onProviderChange(e.target.value)}>
-          <option value="openai">{t('ai.providerOpenAi')}</option>
-          <option value="gemini">{t('ai.providerGemini')}</option>
-          <option value="command">{t('ai.providerCommand')}</option>
-        </select>
+      <div className="dxc-profile-list-head">
+        <strong>{t('ai.cfgProfilesTitle')}</strong>
+        <button type="button" className="dxc-button" disabled={busy} onClick={openNewEditor}>
+          + {t('ai.cfgAddProfile')}
+        </button>
       </div>
 
-      {provider === 'command' ? (
-        <>
+      <div className="dxc-profile-list">
+        {allRows.map(row => {
+          const isEditing = editorTarget?.mode === 'edit' && editorTarget.key === row.key
+          const isGenRole = roles.generate === row.key
+          const isLayerRole = roles.layering === row.key
+          return (
+            <div key={row.key} className={`dxc-profile-card ${isEditing ? 'dxc-profile-card--editing' : ''}`}>
+              <div className="dxc-profile-meta">
+                <div className="dxc-profile-title-row">
+                  <span className="dxc-profile-name">{row.displayName}</span>
+                  {row.provider && (
+                    <span className="dxc-profile-badge">{PROVIDER_SHORT[row.provider] || row.provider}</span>
+                  )}
+                  {isGenRole && <span className="dxc-profile-badge dxc-profile-badge--role">{t('ai.cfgBadgeGenerate')}</span>}
+                  {isLayerRole && <span className="dxc-profile-badge dxc-profile-badge--role">{t('ai.cfgBadgeLayering')}</span>}
+                </div>
+                <span className="dxc-profile-sub">
+                  {row.configured
+                    ? `${row.model || row.command?.executable || row.provider}${row.apiKeyPreview ? ` · ${row.apiKeyPreview}` : ''}`
+                    : t('ai.cfgNotConfigured')}
+                </span>
+              </div>
+              <div className="dxc-profile-actions">
+                <button
+                  type="button"
+                  className="dxc-button dxc-quiet"
+                  disabled={busy}
+                  onClick={() => openEditorForEntry(row.key, row)}
+                >
+                  {t('ai.cfgEdit')}
+                </button>
+                <button
+                  type="button"
+                  className="dxc-button dxc-quiet"
+                  disabled={busy || !row.configured}
+                  onClick={() => void handleTest(row.key)}
+                >
+                  {t('ai.cfgTest')}
+                </button>
+                {row.removable && (
+                  <button
+                    type="button"
+                    className="dxc-button dxc-quiet"
+                    disabled={busy}
+                    onClick={() => void handleDeleteProfile(row.key)}
+                  >
+                    {t('ai.cfgDeleteProfile')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      {editorTarget !== null && (
+        <div className="dxc-profile-editor">
+          {editorTarget.mode === 'new' && (
+            <div className="dxc-ai-field">
+              <label>{t('ai.cfgNewProfileLabel')}</label>
+              <input
+                className="dxc-input"
+                value={newName}
+                onChange={e => setNewName(e.target.value)}
+                placeholder={t('ai.cfgNewProfilePlaceholder')}
+              />
+            </div>
+          )}
+
           <div className="dxc-ai-field">
-            <label>{t('ai.cfgExecutable')}</label>
-            <input className="dxc-input" value={executable} onChange={e => setExecutable(e.target.value)} placeholder="/usr/bin/python3" />
+            <label>{t('ai.cfgProvider')}</label>
+            <select className="dxc-select" value={provider} onChange={e => onProviderChange(e.target.value)}>
+              <option value="ark">{t('ai.providerArk')}</option>
+              <option value="gemini">{t('ai.providerGemini')}</option>
+              <option value="openai">{t('ai.providerOpenAi')}</option>
+              <option value="command">{t('ai.providerCommand')}</option>
+            </select>
           </div>
-          <div className="dxc-ai-field">
-            <label>{t('ai.cfgArgs')}</label>
-            <input className="dxc-input" value={argsText} onChange={e => setArgsText(e.target.value)} placeholder="/path/to/generate.py" />
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="dxc-ai-field">
-            <label>{t('ai.cfgBaseUrl')}</label>
-            <input className="dxc-input" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} />
-          </div>
-          <div className="dxc-ai-field">
-            <label>{t('ai.cfgModel')}</label>
-            <input className="dxc-input" value={model} onChange={e => setModel(e.target.value)} />
-          </div>
-          <div className="dxc-ai-field">
-            <label>
-              {t('ai.cfgApiKey')}
-              {keyPreview ? ` (${t('ai.cfgKeySaved')}: ${keyPreview})` : ''}
+
+          {provider === 'command' ? (
+            <>
+              <div className="dxc-ai-field">
+                <label>{t('ai.cfgExecutable')}</label>
+                <input className="dxc-input" value={executable} onChange={e => setExecutable(e.target.value)} placeholder="/usr/bin/python3" />
+              </div>
+              <div className="dxc-ai-field">
+                <label>{t('ai.cfgArgs')}</label>
+                <input className="dxc-input" value={argsText} onChange={e => setArgsText(e.target.value)} placeholder="/path/to/generate.py" />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="dxc-ai-field">
+                <label>{t('ai.cfgBaseUrl')}</label>
+                <input className="dxc-input" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} />
+              </div>
+              <div className="dxc-ai-field">
+                <label>{t('ai.cfgModel')}</label>
+                <input className="dxc-input" value={model} onChange={e => setModel(e.target.value)} />
+              </div>
+              <div className="dxc-ai-field">
+                <label>
+                  {t('ai.cfgApiKey')}
+                  {keyPreview ? ` (${t('ai.cfgKeySaved')}: ${keyPreview})` : ''}
+                </label>
+                <input
+                  className="dxc-input"
+                  type="password"
+                  value={apiKey}
+                  onChange={e => setApiKey(e.target.value)}
+                  placeholder={keyPreview ? keyPreview : 'sk-... / AIza...'}
+                />
+              </div>
+            </>
+          )}
+
+          {provider === 'ark' && (
+            <label className="dxc-ai-check">
+              <input
+                type="checkbox"
+                checked={!watermark}
+                onChange={e => setWatermark(!e.target.checked)}
+              />
+              <span>{t('ai.cfgDisableWatermark')}</span>
             </label>
+          )}
+
+          <div className="dxc-ai-field" style={{ maxWidth: '160px' }}>
+            <label>{t('ai.cfgConcurrency')}</label>
             <input
               className="dxc-input"
-              type="password"
-              value={apiKey}
-              onChange={e => setApiKey(e.target.value)}
-              placeholder={keyPreview ? keyPreview : 'sk-... / AIza...'}
+              type="number"
+              min={1}
+              max={6}
+              value={concurrency}
+              onChange={e => setConcurrency(e.target.value)}
             />
           </div>
-        </>
-      )}
 
-      <div className="dxc-ai-row">
-        <div className="dxc-ai-field" style={{ flex: '0 0 140px' }}>
-          <label>{t('ai.cfgConcurrency')}</label>
-          <input
-            className="dxc-input"
-            type="number"
-            min={1}
-            max={6}
-            value={concurrency}
-            onChange={e => setConcurrency(e.target.value)}
-          />
+          <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="dxc-button dxc-quiet" disabled={busy} onClick={() => setEditorTarget(null)}>
+              {t('ai.cfgCancelEdit')}
+            </button>
+            <button type="button" className="dxc-button" disabled={busy} onClick={() => void handleTest(null)}>
+              {t('ai.cfgTest')}
+            </button>
+            <button type="button" className="dxc-button dxc-primary" disabled={busy} onClick={() => void handleSave()}>
+              {t('ai.cfgSave')}
+            </button>
+          </div>
         </div>
-        <div className="dxc-ai-field" style={{ flex: '1 1 auto' }}>
-          <label>{t('ai.cfgProfileName')}</label>
-          <input className="dxc-input" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="nano-banana" />
-        </div>
-      </div>
+      )}
 
       {probe !== null && (
         <div className={`dxc-settings-probe ${probe.ok === true ? 'dxc-status-saved' : probe.ok === false ? 'dxc-status-error' : ''}`}>
           {probe.message}
         </div>
       )}
-
-      <div className="dxc-ai-row" style={{ justifyContent: 'flex-end' }}>
-        <button type="button" className="dxc-button" disabled={busy} onClick={() => void handleTest()}>
-          {t('ai.cfgTest')}
-        </button>
-        <button type="button" className="dxc-button dxc-primary" disabled={busy} onClick={() => void handleSave()}>
-          {t('ai.cfgSave')}
-        </button>
-      </div>
     </div>
   )
 }
@@ -868,14 +1040,25 @@ const POLL_INTERVAL_MS = 60
 
 /** Floating capsule toolbar rendered above active Excalidraw selections. */
 export function SelectionFloatingBar(props) {
-  const { apiRef, t, onRedrawSelection, onInpaintMask, onSplitLayers, onSplit3dPoster, onConvertToSvg, onOpenCustomLayers, onUpscaleImage, onSendSelection } = props
+  const { apiRef, t, onRedrawSelection, onInpaintMask, onSplitLayers, onSplit3dPoster, onConvertToSvg, onOpenCustomLayers, onUpscaleImage, onSendSelection, onOpenSettings } = props
   const [bar, setBar] = useState(HIDDEN_BAR)
   const [activeDrawer, setActiveDrawer] = useState(null) // null | 'redraw' | 'split' | 'upscale'
   const [redrawPrompt, setRedrawPrompt] = useState('')
   const [anchorMode, setAnchorMode] = useState('beside')
   const [fillClosedLoops, setFillClosedLoops] = useState(true)
+  const [redrawProfile, setRedrawProfile] = useState('')
+  const [imageConfig, setImageConfig] = useState(null)
   const [busy, setBusy] = useState(false)
   const prevSigRef = useRef('')
+
+  useEffect(() => {
+    if (activeDrawer !== 'redraw') return undefined
+    let cancelled = false
+    void canvasApi.imageConfig().then(data => {
+      if (!cancelled) setImageConfig(data)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [activeDrawer])
 
   useEffect(() => {
     let frame = 0
@@ -965,19 +1148,31 @@ export function SelectionFloatingBar(props) {
     }
   }, [apiRef])
 
+  const redrawSelector = computeBackendSelectorState({
+    config: imageConfig,
+    mode: bar.maskContext ? 'inpaint' : 'redraw',
+    selectedProfile: redrawProfile,
+    defaultLabel: t('ai.profileDefaultShort'),
+    autoFormatter: label => t('ai.profileAuto').replace('{label}', label),
+  })
+
   const submitRedraw = useCallback(() => {
     const trimmed = redrawPrompt.trim()
     if (trimmed === '') return
     const currentMask = bar.maskContext
     const currentIds = bar.selectedIds
+    const chosenProfile = redrawProfile
+    const resolvedLabel = redrawSelector.effectiveLabel
+    const profileChoice = { profile: chosenProfile, label: resolvedLabel }
     setRedrawPrompt('')
+    setRedrawProfile('')
     setActiveDrawer(null)
     if (currentMask && onInpaintMask) {
-      void onInpaintMask(trimmed, anchorMode, currentMask, fillClosedLoops)
+      void onInpaintMask(trimmed, anchorMode, currentMask, fillClosedLoops, profileChoice)
     } else {
-      void onRedrawSelection(trimmed, anchorMode, currentIds)
+      void onRedrawSelection(trimmed, anchorMode, currentIds, profileChoice)
     }
-  }, [anchorMode, bar.maskContext, bar.selectedIds, fillClosedLoops, onInpaintMask, onRedrawSelection, redrawPrompt])
+  }, [anchorMode, bar.maskContext, bar.selectedIds, fillClosedLoops, onInpaintMask, onRedrawSelection, redrawProfile, redrawPrompt, redrawSelector.effectiveLabel])
 
   const submitUpscale = useCallback((tier) => {
     const imageId = bar.singleImageId
@@ -1149,6 +1344,33 @@ export function SelectionFloatingBar(props) {
               />
               <span>{t('ai.fillClosedLoops')}</span>
             </label>
+          )}
+          {imageConfig?.configured === true && (
+            <div className="dxc-ai-row" style={{ justifyContent: 'space-between' }}>
+              <select
+                className="dxc-select"
+                style={{ flex: '1 1 auto', minWidth: 0 }}
+                aria-label={t('ai.profile')}
+                title={redrawSelector.effectiveModel ? `${redrawSelector.effectiveLabel} · ${redrawSelector.effectiveModel}` : redrawSelector.effectiveLabel}
+                value={redrawProfile}
+                onChange={e => setRedrawProfile(e.target.value)}
+              >
+                {redrawSelector.options.map(opt => (
+                  <option key={opt.value || '__auto__'} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+              {typeof onOpenSettings === 'function' && (
+                <button
+                  type="button"
+                  className="dxc-icon-button"
+                  title={t('ai.settings')}
+                  aria-label={t('ai.settings')}
+                  onClick={() => { setActiveDrawer(null); onOpenSettings() }}
+                >
+                  <GearIcon size={13} />
+                </button>
+              )}
+            </div>
           )}
           <div className="dxc-ai-row" style={{ justifyContent: 'space-between' }}>
             <div className="dxc-ai-tabs">

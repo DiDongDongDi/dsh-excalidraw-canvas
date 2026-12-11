@@ -595,6 +595,127 @@ export const PANEL_CSS = `
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
 }
+.dxc-roles-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+.dxc-roles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+.dxc-profile-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.dxc-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dxc-profile-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+.dxc-profile-card--editing {
+  border-color: var(--color-primary, #6965db);
+}
+.dxc-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.dxc-profile-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dxc-profile-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.dxc-profile-sub {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dxc-profile-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+}
+.dxc-profile-badge--role {
+  border-color: color-mix(in srgb, var(--color-primary, #6965db) 45%, transparent);
+  background: color-mix(in srgb, var(--color-primary, #6965db) 15%, transparent);
+}
+.dxc-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.dxc-profile-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+}
+.dxc-ai-select-compact {
+  max-width: 175px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dxc-ai-warn {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #d97706;
+}
+.dxc-job-profile {
+  display: inline-flex;
+  align-items: center;
+  max-width: 120px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 85%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 85%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Frame Layers panel embedded inside Excalidraw's left inspector Layers fieldset. */
 .dxc-canvas .App-menu__left[data-dxc-frame-layers-menu="true"] {
   width: 268px !important;

@@ -31,6 +31,24 @@ function openAiSizeForRatio(aspectRatio) {
   }
 }
 
+/**
+ * Map a Canvas aspect ratio string to 2K-class pixel dimensions for Volcengine
+ * Ark / Doubao Seedream 4.0/4.5/5.0 (whose newer models reject < ~3.6M px).
+ */
+function arkSizeForRatio(aspectRatio) {
+  switch (String(aspectRatio ?? '').trim()) {
+    case '1:1': return '2048x2048'
+    case '16:9': return '2560x1440'
+    case '9:16': return '1440x2560'
+    case '4:3': return '2304x1728'
+    case '3:4': return '1728x2304'
+    case '4:5': return '1856x2304'
+    case '3:2': return '2496x1664'
+    case '2:3': return '1664x2496'
+    default: return '2K'
+  }
+}
+
 /** Detect supported raster image MIME type from leading magic bytes, or undefined. */
 function sniffRasterMime(bytes) {
   if (!bytes || bytes.length < 4) return undefined
@@ -133,6 +151,43 @@ async function generateWithGemini({ backend, item, references, timeoutMs, signal
   return { ok: false, status: 200, rateLimited: false, error: 'Gemini response contained no image part' }
 }
 
+/** Decode an OpenAI / Volcengine Ark `{ data: [{ b64_json | url }] }` response. */
+async function decodeDataArrayImageResponse({ res, provider, label, model, timeoutMs, signal }) {
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300)
+    return {
+      ok: false,
+      status: res.status,
+      rateLimited: isRateLimitStatus(res.status),
+      error: `${label} HTTP ${res.status}${detail ? `: ${detail}` : ''}`,
+    }
+  }
+  const payload = await res.json()
+  const entry = payload?.data?.[0]
+  if (entry && typeof entry.b64_json === 'string' && entry.b64_json !== '') {
+    const bytes = Buffer.from(entry.b64_json, 'base64')
+    return { ok: true, bytes, mimeType: sniffRasterMime(bytes) ?? 'image/png', provider, model }
+  }
+  if (entry && typeof entry.url === 'string' && entry.url !== '') {
+    const dl = await fetchWithTimeout(entry.url, { method: 'GET' }, timeoutMs, signal)
+    if (!dl.ok) {
+      return { ok: false, status: dl.status, rateLimited: isRateLimitStatus(dl.status), error: `Failed to download ${label} generated image URL (HTTP ${dl.status})` }
+    }
+    const arrayBuf = await dl.arrayBuffer()
+    if (arrayBuf.byteLength > MAX_DOWNLOAD_BYTES) {
+      return { ok: false, status: 413, rateLimited: false, error: 'Downloaded image exceeds 20 MB limit' }
+    }
+    const bytes = Buffer.from(arrayBuf)
+    return { ok: true, bytes, mimeType: sniffRasterMime(bytes) ?? 'image/png', provider, model }
+  }
+  return { ok: false, status: 200, rateLimited: false, error: `${label} response contained neither b64_json nor url` }
+}
+
+function encodeRefDataUri(ref) {
+  const mime = String(ref.mimeType || 'image/png').toLowerCase()
+  return `data:${mime};base64,${Buffer.from(ref.bytes).toString('base64')}`
+}
+
 async function generateWithOpenAi({ backend, item, references, timeoutMs, signal }) {
   const base = normalizeOpenAiBaseUrl(backend.baseUrl)
   const size = item.size ?? openAiSizeForRatio(item.aspectRatio)
@@ -177,35 +232,57 @@ async function generateWithOpenAi({ backend, item, references, timeoutMs, signal
     }, timeoutMs, signal)
   }
 
-  if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 300)
-    return {
-      ok: false,
-      status: res.status,
-      rateLimited: isRateLimitStatus(res.status),
-      error: `OpenAI-compatible HTTP ${res.status}${detail ? `: ${detail}` : ''}`,
-    }
-  }
+  return decodeDataArrayImageResponse({
+    res,
+    provider: 'openai',
+    label: 'OpenAI-compatible',
+    model: backend.model,
+    timeoutMs,
+    signal,
+  })
+}
 
-  const payload = await res.json()
-  const entry = payload?.data?.[0]
-  if (entry && typeof entry.b64_json === 'string' && entry.b64_json !== '') {
-    const bytes = Buffer.from(entry.b64_json, 'base64')
-    return { ok: true, bytes, mimeType: sniffRasterMime(bytes) ?? 'image/png', provider: 'openai', model: backend.model }
+/**
+ * Volcengine Ark / Doubao Seedream adapter:
+ * - Both text-to-image and single/multi-reference edits POST JSON to `/images/generations`
+ * - Reference images are passed as lowercase `data:<mime>;base64,...` strings in `image`
+ * - Aspect ratios map to 2K-class dimensions; `watermark` defaults to `false`;
+ *   `sequential_image_generation` is pinned to `"disabled"` for single-image predictability.
+ */
+async function generateWithArk({ backend, item, references, timeoutMs, signal }) {
+  const base = normalizeOpenAiBaseUrl(backend.baseUrl)
+  const size = item.size ?? arkSizeForRatio(item.aspectRatio)
+  const promptText = item.transparent === true && !/transparent|alpha/i.test(item.prompt)
+    ? `${item.prompt}\nRender the subject cleanly isolated on a plain transparent or minimal background.`
+    : item.prompt
+  const body = {
+    model: backend.model,
+    prompt: promptText,
+    size,
+    response_format: 'b64_json',
+    watermark: backend.watermark === true,
+    sequential_image_generation: 'disabled',
   }
-  if (entry && typeof entry.url === 'string' && entry.url !== '') {
-    const dl = await fetchWithTimeout(entry.url, { method: 'GET' }, timeoutMs)
-    if (!dl.ok) {
-      return { ok: false, status: dl.status, rateLimited: isRateLimitStatus(dl.status), error: `Failed to download generated image URL (HTTP ${dl.status})` }
-    }
-    const arrayBuf = await dl.arrayBuffer()
-    if (arrayBuf.byteLength > MAX_DOWNLOAD_BYTES) {
-      return { ok: false, status: 413, rateLimited: false, error: 'Downloaded image exceeds 20 MB limit' }
-    }
-    const bytes = Buffer.from(arrayBuf)
-    return { ok: true, bytes, mimeType: sniffRasterMime(bytes) ?? 'image/png', provider: 'openai', model: backend.model }
-  }
-  return { ok: false, status: 200, rateLimited: false, error: 'OpenAI-compatible response contained neither b64_json nor url' }
+  if (references.length === 1) body.image = encodeRefDataUri(references[0])
+  else if (references.length > 1) body.image = references.map(encodeRefDataUri)
+
+  const res = await fetchWithTimeout(`${base}/images/generations`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${backend.apiKey}`,
+    },
+    body: JSON.stringify(body),
+  }, timeoutMs, signal)
+
+  return decodeDataArrayImageResponse({
+    res,
+    provider: 'ark',
+    label: 'Volcengine Ark',
+    model: backend.model,
+    timeoutMs,
+    signal,
+  })
 }
 
 async function generateWithCommand({ backend, item, references, timeoutMs }) {
@@ -1051,6 +1128,9 @@ export async function generateOneImage({ backend, item, references = [], timeout
     }
     if (backend.provider === 'openai') {
       return await generateWithOpenAi({ backend, item, references, timeoutMs, signal })
+    }
+    if (backend.provider === 'ark') {
+      return await generateWithArk({ backend, item, references, timeoutMs, signal })
     }
     if (backend.provider === 'command') {
       return await generateWithCommand({ backend, item, references, timeoutMs })
