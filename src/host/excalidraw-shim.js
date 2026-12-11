@@ -320,6 +320,18 @@ export function convertToExcalidrawElements(skeletons) {
     }
   }
 
+  // Link frame `children` skeletons to their materialized elements, matching
+  // `@excalidraw/excalidraw`'s `convertToExcalidrawElements` frame contract.
+  for (const skeleton of skeletons) {
+    if (!skeleton || skeleton.type !== 'frame' || !Array.isArray(skeleton.children)) continue
+    const frameEl = byId.get(String(skeleton.id))
+    if (frameEl === undefined) continue
+    for (const childId of skeleton.children) {
+      const child = byId.get(String(childId))
+      if (child !== undefined) child.frameId = frameEl.id
+    }
+  }
+
   return out
 }
 

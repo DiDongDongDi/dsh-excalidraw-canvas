@@ -9,6 +9,7 @@
  * @module dsh-excalidraw-canvas/client/diagram
  */
 import { convertToExcalidrawElements, restoreElements } from '@excalidraw/excalidraw'
+import { imageSkeletonPlan } from './image-skeletons.js'
 
 /** Excalidraw font family IDs: 5 (Excalifont) automatically falls back to Xiaolai for CJK. */
 const FONT_HANDDRAWN = 5
@@ -5680,40 +5681,6 @@ export function rerouteArrows(elements) {
  * @returns live elements (frames first, then images in z-order).
  */
 export function imageElements(placements, frames = []) {
-  const frameSkeletons = (Array.isArray(frames) ? frames : []).map(frame => ({
-    id: frame.id,
-    type: 'frame',
-    name: frame.name ?? null,
-    x: frame.x,
-    y: frame.y,
-    width: frame.width,
-    height: frame.height,
-    strokeColor: '#bbb',
-    backgroundColor: 'transparent',
-    roughness: 0,
-    roundness: null,
-  }))
-  const imageSkeletons = (Array.isArray(placements) ? placements : []).map(placement => ({
-    id: placement.id,
-    type: 'image',
-    fileId: placement.fileId,
-    x: placement.x,
-    y: placement.y,
-    width: placement.width,
-    height: placement.height,
-    status: 'saved',
-    scale: [1, 1],
-    crop: null,
-    angle: 0,
-    strokeColor: '#1e1e1e',
-    backgroundColor: 'transparent',
-    fillStyle: 'solid',
-    strokeWidth: 1,
-    strokeStyle: 'solid',
-    roughness: 1,
-    opacity: 100,
-    ...(typeof placement.frameId === 'string' && placement.frameId !== '' ? { frameId: placement.frameId } : {}),
-    ...(placement.customData !== undefined ? { customData: placement.customData } : {}),
-  }))
+  const { frameSkeletons, imageSkeletons } = imageSkeletonPlan(placements, frames)
   return materialize([...frameSkeletons, ...imageSkeletons])
 }
