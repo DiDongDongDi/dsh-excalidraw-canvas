@@ -44,7 +44,7 @@ function parseLayerLines(text, aspectRatio) {
 
 /** Top-toolbar AI Generate popover (single image + custom multi-layer mode). */
 export function AiGeneratePopover(props) {
-  const { t, target, sessionId, initialMode = 'single', referenceElementId = null, onClose, onOpenSettings, onGenerated, onError } = props
+  const { t, target, sessionId, initialMode = 'single', referenceElementId = null, onClose, onOpenSettings, onSubmitJob, onGenerated, onError } = props
   const [config, setConfig] = useState(null)
   const [mode, setMode] = useState(initialMode)
   const [prompt, setPrompt] = useState('')
@@ -72,29 +72,51 @@ export function AiGeneratePopover(props) {
     if (busy || !target) return
     const trimmed = prompt.trim()
     if (trimmed === '') return
+    const payload = {
+      ...(target.path ? { path: target.path } : { name: target.name }),
+      session: sessionId,
+      ...(profile !== '' ? { profile } : {}),
+      aspectRatio: ratio,
+      ...(referenceElementId ? { reference: { elementId: referenceElementId } } : {}),
+    }
+    let jobMode = 'single'
+    let layerCount = 1
+    if (mode === 'layers') {
+      const parsedItems = parseLayerLines(trimmed, ratio)
+      payload.items = parsedItems
+      payload.placement = 'frames'
+      payload.includeOriginal = Boolean(referenceElementId)
+      payload.includeComposite = true
+      jobMode = 'layers'
+      layerCount = parsedItems.length
+    } else if (mode === 'svg') {
+      payload.mode = 'svg_layering'
+      payload.prompt = trimmed
+      payload.includePreview = includePreview
+      jobMode = 'svg_layering'
+    } else {
+      payload.prompt = trimmed
+      payload.transparent = transparent
+      payload.placement = 'row'
+    }
+
+    if (typeof onSubmitJob === 'function') {
+      onSubmitJob({
+        target,
+        mode: jobMode,
+        prompt: trimmed,
+        aspectRatio: ratio,
+        layerCount,
+        anchor: referenceElementId ? 'beside' : 'below',
+        targetIds: referenceElementId ? [referenceElementId] : [],
+        payload,
+      })
+      onClose()
+      return
+    }
+
     setBusy(true)
     try {
-      const payload = {
-        ...(target.path ? { path: target.path } : { name: target.name }),
-        session: sessionId,
-        ...(profile !== '' ? { profile } : {}),
-        aspectRatio: ratio,
-        ...(referenceElementId ? { reference: { elementId: referenceElementId } } : {}),
-      }
-      if (mode === 'layers') {
-        payload.items = parseLayerLines(trimmed, ratio)
-        payload.placement = 'frames'
-        payload.includeOriginal = Boolean(referenceElementId)
-        payload.includeComposite = true
-      } else if (mode === 'svg') {
-        payload.mode = 'svg_layering'
-        payload.prompt = trimmed
-        payload.includePreview = includePreview
-      } else {
-        payload.prompt = trimmed
-        payload.transparent = transparent
-        payload.placement = 'row'
-      }
       const res = await canvasApi.generateImage(payload)
       if (res.applied) {
         onGenerated(res.summary || t('ai.done'))
@@ -107,7 +129,7 @@ export function AiGeneratePopover(props) {
     } finally {
       setBusy(false)
     }
-  }, [busy, includePreview, mode, onClose, onError, onGenerated, profile, prompt, ratio, referenceElementId, sessionId, t, target, transparent])
+  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, referenceElementId, sessionId, t, target, transparent])
 
   return (
     <div className="dxc-ai-popover" role="dialog" aria-label={t('ai.title')}>
@@ -943,32 +965,26 @@ export function SelectionFloatingBar(props) {
     }
   }, [apiRef])
 
-  const submitRedraw = useCallback(async () => {
-    if (busy || redrawPrompt.trim() === '') return
-    setBusy(true)
-    try {
-      const ok = bar.maskContext && onInpaintMask
-        ? await onInpaintMask(redrawPrompt.trim(), anchorMode, bar.maskContext, fillClosedLoops)
-        : await onRedrawSelection(redrawPrompt.trim(), anchorMode, bar.selectedIds)
-      if (ok) {
-        setRedrawPrompt('')
-        setActiveDrawer(null)
-      }
-    } finally {
-      setBusy(false)
+  const submitRedraw = useCallback(() => {
+    const trimmed = redrawPrompt.trim()
+    if (trimmed === '') return
+    const currentMask = bar.maskContext
+    const currentIds = bar.selectedIds
+    setRedrawPrompt('')
+    setActiveDrawer(null)
+    if (currentMask && onInpaintMask) {
+      void onInpaintMask(trimmed, anchorMode, currentMask, fillClosedLoops)
+    } else {
+      void onRedrawSelection(trimmed, anchorMode, currentIds)
     }
-  }, [anchorMode, bar.maskContext, bar.selectedIds, busy, fillClosedLoops, onInpaintMask, onRedrawSelection, redrawPrompt])
+  }, [anchorMode, bar.maskContext, bar.selectedIds, fillClosedLoops, onInpaintMask, onRedrawSelection, redrawPrompt])
 
-  const submitUpscale = useCallback(async (tier) => {
-    if (busy || !bar.singleImageId || !onUpscaleImage) return
-    setBusy(true)
-    try {
-      const ok = await onUpscaleImage(bar.singleImageId, tier, anchorMode)
-      if (ok) setActiveDrawer(null)
-    } finally {
-      setBusy(false)
-    }
-  }, [anchorMode, bar.singleImageId, busy, onUpscaleImage])
+  const submitUpscale = useCallback((tier) => {
+    const imageId = bar.singleImageId
+    if (!imageId || !onUpscaleImage) return
+    setActiveDrawer(null)
+    void onUpscaleImage(imageId, tier, anchorMode)
+  }, [anchorMode, bar.singleImageId, onUpscaleImage])
 
   if (!bar.visible) return null
 
@@ -1077,14 +1093,12 @@ export function SelectionFloatingBar(props) {
               className="dxc-button"
               disabled={busy}
               onClick={() => {
-                setBusy(true)
-                void Promise.resolve(onConvertToSvg(bar.singleImageId)).finally(() => {
-                  setBusy(false)
-                  setActiveDrawer(null)
-                })
+                const imageId = bar.singleImageId
+                setActiveDrawer(null)
+                void onConvertToSvg(imageId)
               }}
             >
-              {busy ? t('ai.generating') : t('ai.convertToSvg')}
+              {t('ai.convertToSvg')}
             </button>
           )}
           <button

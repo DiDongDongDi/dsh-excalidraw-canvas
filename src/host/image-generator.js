@@ -45,18 +45,28 @@ function isRateLimitStatus(status) {
   return status === 429 || status === 503
 }
 
-async function fetchWithTimeout(url, init, timeoutMs) {
+async function fetchWithTimeout(url, init, timeoutMs, externalSignal = null) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   timer.unref?.()
+  const onExternalAbort = () => controller.abort(externalSignal.reason)
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer)
+      controller.abort(externalSignal.reason)
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
   try {
     return await fetch(url, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
   }
 }
 
-async function generateWithGemini({ backend, item, references, timeoutMs }) {
+async function generateWithGemini({ backend, item, references, timeoutMs, signal }) {
   const base = backend.baseUrl.replace(/\/+$/, '')
   const url = `${base}/models/${encodeURIComponent(backend.model)}:generateContent`
   const parts = []
@@ -93,7 +103,7 @@ async function generateWithGemini({ backend, item, references, timeoutMs }) {
       contents: [{ role: 'user', parts }],
       generationConfig,
     }),
-  }, timeoutMs)
+  }, timeoutMs, signal)
 
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 300)
@@ -123,7 +133,7 @@ async function generateWithGemini({ backend, item, references, timeoutMs }) {
   return { ok: false, status: 200, rateLimited: false, error: 'Gemini response contained no image part' }
 }
 
-async function generateWithOpenAi({ backend, item, references, timeoutMs }) {
+async function generateWithOpenAi({ backend, item, references, timeoutMs, signal }) {
   const base = normalizeOpenAiBaseUrl(backend.baseUrl)
   const size = item.size ?? openAiSizeForRatio(item.aspectRatio)
   let res
@@ -143,7 +153,7 @@ async function generateWithOpenAi({ backend, item, references, timeoutMs }) {
         authorization: `Bearer ${backend.apiKey}`,
       },
       body: JSON.stringify(body),
-    }, timeoutMs)
+    }, timeoutMs, signal)
   } else {
     const form = new FormData()
     form.append('model', backend.model)
@@ -164,7 +174,7 @@ async function generateWithOpenAi({ backend, item, references, timeoutMs }) {
         authorization: `Bearer ${backend.apiKey}`,
       },
       body: form,
-    }, timeoutMs)
+    }, timeoutMs, signal)
   }
 
   if (!res.ok) {
@@ -388,7 +398,7 @@ export function buildDecomposeRequest({ aspectRatio, imageSize, thinkingLevel } 
  * @param options - `{ backend, layers, references, aspectRatio?, imageSize?, thinkingLevel?, timeoutMs? }`.
  * @returns either `{ ok: true, images }` or a failure shaped like the batch results.
  */
-export async function decomposeImage({ backend, layers, references = [], aspectRatio, imageSize, thinkingLevel, intro, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function decomposeImage({ backend, layers, references = [], aspectRatio, imageSize, thinkingLevel, intro, timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
   if (backend.provider !== 'gemini') {
     return {
       ok: false,
@@ -436,7 +446,7 @@ export async function decomposeImage({ backend, layers, references = [], aspectR
         input,
         ...buildDecomposeRequest({ aspectRatio, imageSize, thinkingLevel }),
       }),
-    }, budget)
+    }, budget, signal)
   } catch (error) {
     return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
   }
@@ -501,7 +511,7 @@ export function buildSegmentRequest({ aspectRatio, imageSize } = {}) {
  * @param options - `{ backend, description, references, aspectRatio?, imageSize?, timeoutMs? }`.
  * @returns either `{ ok: true, bytes, mimeType }` or a failure shaped like the batch results.
  */
-export async function segmentImage({ backend, description, references = [], aspectRatio, imageSize, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function segmentImage({ backend, description, references = [], aspectRatio, imageSize, timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
   if (backend.provider !== 'gemini') {
     return {
       ok: false,
@@ -531,7 +541,7 @@ export async function segmentImage({ backend, description, references = [], aspe
         'Api-Revision': INTERACTIONS_REVISION,
       },
       body: JSON.stringify({ model: DECOMPOSE_MODEL, input, ...buildSegmentRequest({ aspectRatio, imageSize }) }),
-    }, budget)
+    }, budget, signal)
   } catch (error) {
     return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
   }
@@ -594,7 +604,7 @@ function textsFromInteraction(payload) {
 }
 
 /** Shared `v1beta/interactions` POST helper with `Api-Revision` header & error normalization. */
-async function postInteractions({ backend, model, input, generationConfig, responseFormat, timeoutMs }) {
+async function postInteractions({ backend, model, input, generationConfig, responseFormat, timeoutMs, signal }) {
   const base = backend.baseUrl.replace(/\/+$/, '')
   let res
   try {
@@ -611,7 +621,7 @@ async function postInteractions({ backend, model, input, generationConfig, respo
         ...(generationConfig ? { generation_config: generationConfig } : {}),
         ...(responseFormat ? { response_format: responseFormat } : {}),
       }),
-    }, timeoutMs)
+    }, timeoutMs, signal)
   } catch (error) {
     return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
   }
@@ -650,6 +660,7 @@ async function postGeminiTaskWithFallback({
   interactionConfig,
   interactionResponseFormat,
   timeoutMs,
+  signal,
 }) {
   const base = backend.baseUrl.replace(/\/+$/, '')
   const url = `${base}/models/${encodeURIComponent(model)}:generateContent`
@@ -668,7 +679,7 @@ async function postGeminiTaskWithFallback({
           ...(imageConfig && Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
         },
       }),
-    }, timeoutMs)
+    }, timeoutMs, signal)
   } catch (error) {
     return { ok: false, status: 0, rateLimited: false, error: String(error?.message ?? error) }
   }
@@ -696,6 +707,7 @@ async function postGeminiTaskWithFallback({
     generationConfig: interactionConfig,
     responseFormat: interactionResponseFormat,
     timeoutMs,
+    signal,
   })
 }
 
@@ -713,6 +725,7 @@ export async function generateLayeredSvg({
   aspectRatio,
   imageSize = '2K',
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal,
 }) {
   if (backend?.provider !== 'gemini') {
     return {
@@ -765,6 +778,7 @@ export async function generateLayeredSvg({
       ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
     },
     timeoutMs: budget,
+    signal,
   })
   if (!outcome.ok) return outcome
 
@@ -830,6 +844,7 @@ export async function inpaintWithMask({
   aspectRatio,
   imageSize,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal,
 }) {
   if (backend?.provider !== 'gemini') {
     return {
@@ -878,6 +893,7 @@ export async function inpaintWithMask({
       ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
     },
     timeoutMs: budget,
+    signal,
   })
   if (!outcome.ok) return outcome
 
@@ -899,7 +915,7 @@ export async function inpaintWithMask({
  * (`task: "UPSCALE"` with automatic `v1beta/interactions` fallback).
  * @param options - `{ backend, reference, imageSize?, prompt?, timeoutMs? }`.
  */
-export async function upscaleImage({ backend, reference, imageSize = '4K', prompt, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function upscaleImage({ backend, reference, imageSize = '4K', prompt, timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
   if (backend?.provider !== 'gemini') {
     return {
       ok: false,
@@ -936,6 +952,7 @@ export async function upscaleImage({ backend, reference, imageSize = '4K', promp
     interactionConfig: { image_config: { task: 'upscale', image_size: tier } },
     interactionResponseFormat: { type: 'image', mime_type: 'image/png', image_size: tier },
     timeoutMs: budget,
+    signal,
   })
   if (!outcome.ok) return outcome
 
@@ -958,13 +975,13 @@ export async function upscaleImage({ backend, reference, imageSize = '4K', promp
  * Generate or edit one raster image using the resolved Image Backend.
  * @param options - `{ backend, item, references?, timeoutMs? }`.
  */
-export async function generateOneImage({ backend, item, references = [], timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function generateOneImage({ backend, item, references = [], timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
   try {
     if (backend.provider === 'gemini') {
-      return await generateWithGemini({ backend, item, references, timeoutMs })
+      return await generateWithGemini({ backend, item, references, timeoutMs, signal })
     }
     if (backend.provider === 'openai') {
-      return await generateWithOpenAi({ backend, item, references, timeoutMs })
+      return await generateWithOpenAi({ backend, item, references, timeoutMs, signal })
     }
     if (backend.provider === 'command') {
       return await generateWithCommand({ backend, item, references, timeoutMs })
@@ -981,12 +998,13 @@ export async function generateOneImage({ backend, item, references = [], timeout
  * immediately stops launching subsequent chunks (fail-fast) and marks all
  * unstarted items as skipped so completed results still land safely.
  */
-export async function generateImagesBatch({ backend, items, references = [], concurrency, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function generateImagesBatch({ backend, items, references = [], concurrency, timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
   const cap = clampConcurrency(concurrency ?? backend?.concurrency)
   const results = []
   let haltedStatus = null
 
   for (let offset = 0; offset < items.length; offset += cap) {
+    if (signal?.aborted) break
     const chunk = items.slice(offset, offset + cap)
     if (haltedStatus !== null) {
       for (let i = 0; i < chunk.length; i += 1) {
@@ -1004,7 +1022,7 @@ export async function generateImagesBatch({ backend, items, references = [], con
     }
 
     const chunkOutcomes = await Promise.all(
-      chunk.map((item, idx) => generateOneImage({ backend, item, references, timeoutMs })
+      chunk.map((item, idx) => generateOneImage({ backend, item, references, timeoutMs, signal })
         .then(outcome => ({ index: offset + idx, item, ...outcome }))),
     )
     for (const entry of chunkOutcomes) {

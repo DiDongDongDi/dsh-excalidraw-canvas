@@ -15,7 +15,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Schema as z, defineTool } from './lib/host-runtime.js'
-import { applyEdit as hostApplyEdit, buildDiagram as hostBuildDiagram, imageElements as hostImageElements, mergeDiagram as hostMergeDiagram, normalizeFrameChildrenOrder } from './lib/host-diagram.js'
+import { applyEdit as hostApplyEdit, buildDiagram as hostBuildDiagram, computePlaceholderRect, imageElements as hostImageElements, mergeDiagram as hostMergeDiagram, normalizeFrameChildrenOrder } from './lib/host-diagram.js'
 import {
   decodeDocumentFile,
   documentFormatOf,
@@ -687,6 +687,7 @@ export async function apply(ctx, config) {
    * @param request - name or workspace-relative path, plus its session.
    * @returns the resolution, including the queue key.
    */
+  const pendingGenerationJobs = new Map()
   const identityOf = request => resolveTarget(ctx, config, request)
 
   /**
@@ -1015,6 +1016,7 @@ export async function apply(ctx, config) {
           sendJson(response, 200, {
             ops: (queue?.ops ?? []).map(entry => ({ id: entry.id, op: entry.op })),
             open: [...openRequests.values()].filter(entry => entry.name === identity.name),
+            pendingJobs: [...pendingGenerationJobs.values()].filter(job => job.canvasKey === identity.key),
           })
           return
         }
@@ -1124,8 +1126,14 @@ export async function apply(ctx, config) {
       try {
         if (request.method !== 'POST') throw new HttpError(405, 'POST required')
         const body = await readBody(request)
-        const result = await runGenerateOntoCanvas(body, body.session)
-        sendJson(response, result.applied ? 200 : (result.status ?? 400), result)
+        const abortController = new AbortController()
+        request.once?.('close', () => {
+          if (!response.writableEnded) abortController.abort(new Error('client cancelled'))
+        })
+        const result = await runGenerateOntoCanvas(body, body.session, { signal: abortController.signal })
+        if (!response.writableEnded) {
+          sendJson(response, result.applied ? 200 : (result.status ?? 400), result)
+        }
       } catch (error) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
@@ -2850,7 +2858,8 @@ export async function apply(ctx, config) {
   /**
    * Shared Host pipeline for `excalidraw_generate_image` and `POST /api/generate`.
    */
-  const runGenerateOntoCanvas = async (args, session) => {
+  const runGenerateOntoCanvas = async (args, session, options = {}) => {
+    const signal = options.signal ?? null
     const target = resolveTarget(ctx, config, { name: args.name, path: args.path, session })
     const canvas = target.name
 
@@ -2936,6 +2945,109 @@ export async function apply(ctx, config) {
     const svgLayeringMode = mode === 'svg_layering'
     const inpaintMode = mode === 'inpaint'
 
+    // Publish an in-flight placeholder job on Host so any open Canvas panel
+    // (including Agent-triggered generations) immediately shows a live loading
+    // card in the planned spot and removes it atomically when finished.
+    const hostJobId = `job-${randomUUID().slice(0, 10)}`
+    const clientJobId = typeof args.clientJobId === 'string' && args.clientJobId.trim() !== '' ? args.clientJobId.trim() : null
+    const initialAnchor = resolvePlacementAnchor({
+      anchor: args.anchor,
+      targetId: args.targetId,
+      targetIds: args.targetIds,
+      reference: args.reference,
+    })
+    const initialDoc = await readDocument(target.file)
+    const initialLive = (initialDoc.scene?.elements ?? []).filter(el => el && el.isDeleted !== true)
+    const existingForCanvas = [...pendingGenerationJobs.values()].filter(job => job.canvasKey === target.key)
+    const computedRect = computePlaceholderRect({
+      elements: initialLive,
+      targetIds: initialAnchor.targetIds,
+      anchor: initialAnchor.anchor,
+      aspectRatio: args.aspectRatio ?? preparedItems[0]?.aspectRatio ?? '',
+      mode: mode || 'single',
+      existingJobs: existingForCanvas,
+      gap: args.gap,
+      defaultHeight: args.height,
+    })
+    const placeholderRect = Number.isFinite(args.x) && Number.isFinite(args.y)
+      ? {
+        x: args.x,
+        y: args.y,
+        width: computedRect.width,
+        height: Number.isFinite(args.height) ? args.height : computedRect.height,
+      }
+      : computedRect
+
+    const effectiveMode = svgLayeringMode
+      ? 'svg_layering'
+      : inpaintMode
+        ? 'inpaint'
+        : upscaleMode
+          ? 'upscale'
+          : decomposeMode
+            ? 'decompose'
+            : segmentMode
+              ? 'segment'
+              : (preparedItems.length > 1 ? 'layers' : 'single')
+
+    pendingGenerationJobs.set(hostJobId, {
+      id: hostJobId,
+      clientJobId,
+      canvasKey: target.key,
+      source: clientJobId ? 'panel' : 'agent',
+      mode: effectiveMode,
+      imageSize: args.imageSize ?? null,
+      prompt: String(args.prompt ?? preparedItems[0]?.prompt ?? preparedItems[0]?.description ?? '').trim().slice(0, 180),
+      layerCount: preparedItems.length > 1 ? preparedItems.length : 1,
+      anchor: initialAnchor.anchor,
+      targetIds: initialAnchor.targetIds,
+      rect: placeholderRect,
+      status: 'running',
+      startedAt: Date.now(),
+    })
+
+    try {
+      return await executeGenerateOntoCanvas({
+        args,
+        session,
+        signal,
+        target,
+        canvas,
+        backend,
+        resolvedBackend,
+        references,
+        sourceRef,
+        preparedItems,
+        clientJobId,
+        decomposeMode,
+        segmentMode,
+        upscaleMode,
+        svgLayeringMode,
+        inpaintMode,
+      })
+    } finally {
+      pendingGenerationJobs.delete(hostJobId)
+    }
+  }
+
+  const executeGenerateOntoCanvas = async ({
+    args,
+    session,
+    signal,
+    target,
+    canvas,
+    backend,
+    resolvedBackend,
+    references,
+    sourceRef,
+    preparedItems,
+    clientJobId,
+    decomposeMode,
+    segmentMode,
+    upscaleMode,
+    svgLayeringMode,
+    inpaintMode,
+  }) => {
     if (svgLayeringMode) {
       const svgPrompt = typeof args.prompt === 'string' && args.prompt.trim() !== ''
         ? args.prompt.trim()
@@ -2950,7 +3062,11 @@ export async function apply(ctx, config) {
         aspectRatio: args.aspectRatio,
         imageSize: args.imageSize || '2K',
         timeoutMs: config.exportTimeoutMs,
+        signal,
       })
+      if (signal?.aborted) {
+        return { applied: false, status: 499, summary: 'Generation cancelled.', placed: [], failed: [] }
+      }
       if (generated.ok !== true) {
         return {
           applied: false,
@@ -3059,6 +3175,7 @@ export async function apply(ctx, config) {
 
       const dispatchOutcome = await dispatch(target, {
         kind: 'images',
+        ...(clientJobId ? { clientJobId } : {}),
         files: svgPlan.files,
         placements: svgPlan.placements,
         frames: svgPlan.frames,
@@ -3112,6 +3229,7 @@ export async function apply(ctx, config) {
         aspectRatio: args.aspectRatio,
         imageSize: args.imageSize,
         timeoutMs: config.exportTimeoutMs,
+        signal,
       })
       batchOutcomes = [{ index: 0, item: preparedItems[0], ...inpainted }]
     } else if (upscaleMode) {
@@ -3125,6 +3243,7 @@ export async function apply(ctx, config) {
         imageSize: tier,
         prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
         timeoutMs: config.exportTimeoutMs,
+        signal,
       })
       batchOutcomes = [{ index: 0, item: preparedItems[0], ...upscaled }]
     } else if (segmentMode) {
@@ -3135,6 +3254,7 @@ export async function apply(ctx, config) {
       const cap = clampConcurrency(args.concurrency ?? resolvedBackend.concurrency)
       const outcomes = []
       for (let offset = 0; offset < specs.length; offset += cap) {
+        if (signal?.aborted) break
         const chunk = specs.slice(offset, offset + cap)
         const chunkResults = await Promise.all(chunk.map(async (item, idx) => {
           const description = item.description ?? item.prompt ?? item.label
@@ -3145,6 +3265,7 @@ export async function apply(ctx, config) {
             aspectRatio: item.aspectRatio ?? args.aspectRatio,
             imageSize: args.imageSize,
             timeoutMs: config.exportTimeoutMs,
+            signal,
           })
           return { index: offset + idx, item, ...result }
         }))
@@ -3172,6 +3293,7 @@ export async function apply(ctx, config) {
         thinkingLevel: args.thinkingLevel,
         intro: typeof args.prompt === 'string' ? args.prompt : undefined,
         timeoutMs: config.exportTimeoutMs,
+        signal,
       })
       if (decomposed.ok !== true) {
         return {
@@ -3217,7 +3339,11 @@ export async function apply(ctx, config) {
         items: preparedItems,
         references,
         concurrency: args.concurrency ?? resolvedBackend.concurrency,
+        signal,
       })
+    }
+    if (signal?.aborted) {
+      return { applied: false, status: 499, summary: 'Generation cancelled.', placed: [], failed: [] }
     }
 
     const generatedFiles = []
@@ -3381,6 +3507,7 @@ export async function apply(ctx, config) {
 
     const dispatchOutcome = await dispatch(target, {
       kind: 'images',
+      ...(clientJobId ? { clientJobId } : {}),
       files: generatedFiles,
       placements: planned.placements,
       frames: planned.frames,

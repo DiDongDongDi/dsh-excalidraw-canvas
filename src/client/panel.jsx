@@ -35,6 +35,8 @@ import {
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
+import { GenerationOverlay } from './generation-overlay.jsx'
+import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
 import { onPosterFontSettingsChange, syncPosterFonts } from './poster-fonts.js'
 import { rasterizeMaskPng } from './mask-rasterizer.js'
 import { createClientWebpDerivative } from './image-compress.js'
@@ -808,6 +810,14 @@ function renderPanel(props) {
   const [formatMenu, setFormatMenu] = useState(null)
   const [aiPopover, setAiPopover] = useState(null) // null | { mode: 'single' | 'layers', referenceElementId?: string | null }
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
+  const [localJobs, setLocalJobs] = useState([])
+  const [hostJobs, setHostJobs] = useState([])
+  const localJobsRef = useRef([])
+  localJobsRef.current = localJobs
+  const hostJobsRef = useRef([])
+  hostJobsRef.current = hostJobs
+  const hostJobsSigRef = useRef('')
+  const jobControllersRef = useRef(new Map())
   const inventorySignatureRef = useRef('')
   const [conflict, setConflict] = useState(null)
   const [creating, setCreating] = useState(false)
@@ -1580,139 +1590,257 @@ function renderPanel(props) {
     }
   }, [flash, t])
 
+  /** Dismiss one local generation placeholder without aborting (used on completion or error dismiss). */
+  const dismissGenerationJob = useCallback((jobId) => {
+    jobControllersRef.current.delete(jobId)
+    setLocalJobs(prev => prev.filter(job => job.id !== jobId))
+  }, [])
+
+  /** Abort an in-flight panel generation request and immediately remove its Canvas placeholder. */
+  const cancelGenerationJob = useCallback((jobId) => {
+    const controller = jobControllersRef.current.get(jobId)
+    if (controller) {
+      controller.abort()
+      jobControllersRef.current.delete(jobId)
+    }
+    setLocalJobs(prev => prev.filter(job => job.id !== jobId))
+  }, [])
+
+  /**
+   * Launch any panel-initiated image generation asynchronously with an immediate
+   * scene-coordinate-bound loading placeholder, supporting concurrent tasks,
+   * mid-flight cancellation, cross-canvas completion notices, and in-place retry.
+   */
+  const launchGenerationJob = useCallback((descriptor) => {
+    const jobTarget = descriptor.target ?? latestRef.current.target
+    if (!jobTarget) return null
+    const jobCanvasKey = targetKey(jobTarget)
+    const jobCanvasName = targetLabel(jobTarget) || 'canvas'
+    const anchor = descriptor.anchor ?? 'below'
+    const targetIds = Array.isArray(descriptor.targetIds) ? descriptor.targetIds.filter(Boolean) : []
+    const mode = descriptor.mode ?? 'single'
+    const api = apiRef.current
+    const liveElements = api?.getSceneElements?.() ?? []
+    const activeForCanvas = [
+      ...localJobsRef.current.filter(j => j.canvasKey === jobCanvasKey),
+      ...hostJobsRef.current,
+    ]
+    const rect = descriptor.rect ?? computePlaceholderRect({
+      elements: liveElements,
+      targetIds,
+      anchor,
+      aspectRatio: descriptor.aspectRatio ?? '',
+      mode,
+      existingJobs: activeForCanvas,
+    })
+
+    const jobId = `cjob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+    const controller = new AbortController()
+    jobControllersRef.current.set(jobId, controller)
+
+    const jobEntry = {
+      id: jobId,
+      canvasKey: jobCanvasKey,
+      canvasName: jobCanvasName,
+      source: 'panel',
+      mode,
+      imageSize: descriptor.imageSize ?? null,
+      prompt: String(descriptor.prompt ?? '').trim(),
+      layerCount: descriptor.layerCount ?? 1,
+      anchor,
+      targetIds,
+      rect,
+      status: 'running',
+      error: null,
+      startedAt: Date.now(),
+      retryDescriptor: { ...descriptor, target: jobTarget, rect },
+    }
+    setLocalJobs(prev => [...prev, jobEntry])
+
+    void (async () => {
+      try {
+        const basePayload = typeof descriptor.buildPayload === 'function'
+          ? await descriptor.buildPayload()
+          : descriptor.payload
+        if (controller.signal.aborted) return
+        if (!basePayload) {
+          throw new Error(t('error.ops'))
+        }
+        const finalPayload = {
+          ...basePayload,
+          clientJobId: jobId,
+          ...(anchor !== 'replace' && Number.isFinite(rect.x) && Number.isFinite(rect.y)
+            ? { x: rect.x, y: rect.y, ...(Number.isFinite(rect.height) ? { height: rect.height } : {}) }
+            : {}),
+        }
+        const res = await canvasApi.generateImage(finalPayload, controller.signal)
+        if (controller.signal.aborted) return
+        if (res.applied) {
+          dismissGenerationJob(jobId)
+          if (latestRef.current.canvas !== jobCanvasKey) {
+            flash(t('job.doneOtherCanvas').replace('{canvas}', jobCanvasName))
+          } else {
+            flash(res.summary || t('ai.done'))
+          }
+          return
+        }
+        const errMsg = res.summary || res.error || t('error.ops')
+        setLocalJobs(prev => prev.map(j => (j.id === jobId ? { ...j, status: 'error', error: errMsg } : j)))
+      } catch (error) {
+        if (controller.signal.aborted || error?.name === 'AbortError') return
+        const errMsg = error?.payload?.summary || error?.message || t('error.ops')
+        setLocalJobs(prev => prev.map(j => (j.id === jobId ? { ...j, status: 'error', error: errMsg } : j)))
+      } finally {
+        jobControllersRef.current.delete(jobId)
+      }
+    })()
+
+    return jobId
+  }, [dismissGenerationJob, flash, t])
+
+  /** Retry a failed panel generation placeholder in place without retyping the prompt. */
+  const retryGenerationJob = useCallback((job) => {
+    if (!job?.retryDescriptor) return
+    dismissGenerationJob(job.id)
+    launchGenerationJob(job.retryDescriptor)
+  }, [dismissGenerationJob, launchGenerationJob])
+
   /** Pixel-locked Hard Mask Inpainting from brush/shape annotations over a Canvas base image. */
-  const inpaintMaskedSelection = useCallback(async (promptText, anchorMode, maskContext, fillClosedLoops = true) => {
+  const inpaintMaskedSelection = useCallback((promptText, anchorMode, maskContext, fillClosedLoops = true) => {
     const api = apiRef.current
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null || !maskContext?.baseImageId) return false
-    try {
-      const live = api.getSceneElements().filter(el => el && !el.isDeleted)
-      const baseImage = live.find(el => el.id === maskContext.baseImageId && el.type === 'image')
-      if (!baseImage) return false
-      const maskIdSet = new Set(maskContext.maskElementIds ?? [])
-      const maskElements = live.filter(el => maskIdSet.has(el.id))
-      if (maskElements.length === 0) return false
+    const currentSession = sessionRef.current
+    const live = api.getSceneElements().filter(el => el && !el.isDeleted)
+    const baseImage = live.find(el => el.id === maskContext.baseImageId && el.type === 'image')
+    if (!baseImage) return false
+    const maskIdSet = new Set(maskContext.maskElementIds ?? [])
+    const maskElements = live.filter(el => maskIdSet.has(el.id))
+    if (maskElements.length === 0) return false
+    const files = api.getFiles?.() ?? {}
+    const fileEntry = baseImage.fileId ? files[baseImage.fileId] : null
+    if (!fileEntry?.dataURL) return false
 
-      const files = api.getFiles?.() ?? {}
-      const fileEntry = baseImage.fileId ? files[baseImage.fileId] : null
-      if (!fileEntry?.dataURL) return false
-      const baseBlob = await (await fetch(fileEntry.dataURL)).blob()
-      const baseBase64 = await base64Of(baseBlob)
-      const baseMime = fileEntry.mimeType || baseBlob.type || 'image/png'
-
-      let naturalWidth = Math.max(1, Math.round(baseImage.width ?? 1024))
-      let naturalHeight = Math.max(1, Math.round(baseImage.height ?? 1024))
-      if (typeof createImageBitmap === 'function') {
-        const bitmap = await createImageBitmap(baseBlob)
-        naturalWidth = bitmap.width
-        naturalHeight = bitmap.height
-        bitmap.close?.()
-      }
-
-      const maskBlob = await rasterizeMaskPng(baseImage, maskElements, naturalWidth, naturalHeight, { fillClosedLoops })
-      const maskBase64 = await base64Of(maskBlob)
-
-      const res = await canvasApi.generateImage({
-        ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
-        session: sessionRef.current,
-        mode: 'inpaint',
-        prompt: promptText,
-        reference: { dataBase64: baseBase64, mimeType: baseMime, sourceRef: `element:${baseImage.id}` },
-        mask: { dataBase64: maskBase64, mimeType: 'image/png', sourceRef: 'mask' },
-        anchor: anchorMode,
-        targetId: baseImage.id,
-        removeMaskIds: anchorMode === 'replace' ? maskContext.maskElementIds : [],
-      })
-      if (res.applied) {
-        flash(res.summary || t('ai.done'))
-        return true
-      }
-      setFailure(res.summary || res.error || t('error.ops'))
-      return false
-    } catch (error) {
-      setFailure(error.payload?.summary || error.message)
-      return false
-    }
-  }, [flash, t])
+    launchGenerationJob({
+      target: currentTarget,
+      mode: 'inpaint',
+      prompt: promptText,
+      anchor: anchorMode,
+      targetIds: [baseImage.id],
+      buildPayload: async () => {
+        const baseBlob = await (await fetch(fileEntry.dataURL)).blob()
+        const baseBase64 = await base64Of(baseBlob)
+        const baseMime = fileEntry.mimeType || baseBlob.type || 'image/png'
+        let naturalWidth = Math.max(1, Math.round(baseImage.width ?? 1024))
+        let naturalHeight = Math.max(1, Math.round(baseImage.height ?? 1024))
+        if (typeof createImageBitmap === 'function') {
+          const bitmap = await createImageBitmap(baseBlob)
+          naturalWidth = bitmap.width
+          naturalHeight = bitmap.height
+          bitmap.close?.()
+        }
+        const maskBlob = await rasterizeMaskPng(baseImage, maskElements, naturalWidth, naturalHeight, { fillClosedLoops })
+        const maskBase64 = await base64Of(maskBlob)
+        return {
+          ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
+          session: currentSession,
+          mode: 'inpaint',
+          prompt: promptText,
+          reference: { dataBase64: baseBase64, mimeType: baseMime, sourceRef: `element:${baseImage.id}` },
+          mask: { dataBase64: maskBase64, mimeType: 'image/png', sourceRef: 'mask' },
+          anchor: anchorMode,
+          targetId: baseImage.id,
+          removeMaskIds: anchorMode === 'replace' ? maskContext.maskElementIds : [],
+        }
+      },
+    })
+    return true
+  }, [launchGenerationJob])
 
   /** Redraw the active selection via Host `/api/generate` and place beside or replacing it. */
-  const redrawSelection = useCallback(async (promptText, anchorMode, selectedIds) => {
+  const redrawSelection = useCallback((promptText, anchorMode, selectedIds) => {
     const api = apiRef.current
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null) return false
-    try {
-      const ids = Array.isArray(selectedIds) ? selectedIds.filter(Boolean) : []
-      const primaryId = ids.length === 1 ? ids[0] : undefined
-      const picked = primaryId
-        ? api.getSceneElements().find(el => el.id === primaryId && !el.isDeleted)
-        : null
-      const canUseOriginal = picked?.type === 'image' && !picked.crop && !(picked.angle && Math.abs(picked.angle) > 0.001)
+    const currentSession = sessionRef.current
+    const ids = Array.isArray(selectedIds) ? selectedIds.filter(Boolean) : []
+    const primaryId = ids.length === 1 ? ids[0] : undefined
+    const picked = primaryId
+      ? api.getSceneElements().find(el => el.id === primaryId && !el.isDeleted)
+      : null
+    const canUseOriginal = picked?.type === 'image' && !picked.crop && !(picked.angle && Math.abs(picked.angle) > 0.001)
+    // Snapshot reference bytes immediately before selection changes while generating in background.
+    const captureRefPromise = (async () => {
       const originals = canUseOriginal ? await originalFilesOf(api) : null
-      let dataBase64
-      let mimeType = 'image/png'
       if (originals !== null && originals.length === 1) {
-        dataBase64 = await base64Of(originals[0])
-        mimeType = originals[0].type || 'image/png'
-      } else {
-        // Rasterize sketches / mixed / cropped selections with zero padding so
-        // redraw never bakes an artificial white border around the reference.
-        const blob = await renderSelection(api, 2, 0)
-        dataBase64 = await base64Of(blob)
+        return {
+          dataBase64: await base64Of(originals[0]),
+          mimeType: originals[0].type || 'image/png',
+          sourceRef: primaryId ? `element:${primaryId}` : 'selection',
+        }
       }
-      const res = await canvasApi.generateImage({
+      const blob = await renderSelection(api, 2, 0)
+      return {
+        dataBase64: await base64Of(blob),
+        mimeType: 'image/png',
+        sourceRef: primaryId ? `element:${primaryId}` : 'selection',
+      }
+    })()
+
+    launchGenerationJob({
+      target: currentTarget,
+      mode: 'single',
+      prompt: promptText,
+      anchor: ids.length > 0 ? anchorMode : 'below',
+      targetIds: ids,
+      buildPayload: async () => ({
         ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
-        session: sessionRef.current,
+        session: currentSession,
         prompt: promptText,
-        reference: { dataBase64, mimeType, sourceRef: primaryId ? `element:${primaryId}` : 'selection' },
+        reference: await captureRefPromise,
         anchor: ids.length > 0 ? anchorMode : 'below',
         ...(ids.length === 1 ? { targetId: ids[0] } : {}),
         ...(ids.length > 1 ? { targetIds: ids } : {}),
-      })
-      if (res.applied) {
-        flash(res.summary || t('ai.done'))
-        return true
-      }
-      setFailure(res.summary || res.error || t('error.ops'))
-      return false
-    } catch (error) {
-      setFailure(error.payload?.summary || error.message)
-      return false
-    }
-  }, [flash, t])
+      }),
+    })
+    return true
+  }, [launchGenerationJob])
 
   /** Shared single-image action runner for Layered SVG conversion and 2K/4K Image Upscale. */
-  const runSingleImageAction = useCallback(async (imageElementId, extraPayload) => {
+  const runSingleImageAction = useCallback((imageElementId, extraPayload) => {
     const api = apiRef.current
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null || !imageElementId) return false
-    try {
+    const currentSession = sessionRef.current
+    const captureRefPromise = (async () => {
       const originals = await originalFilesOf(api)
-      let reference = { elementId: imageElementId }
       if (originals !== null && originals.length === 1) {
-        reference = {
+        return {
           dataBase64: await base64Of(originals[0]),
           mimeType: originals[0].type || 'image/png',
           sourceRef: `element:${imageElementId}`,
         }
       }
-      const res = await canvasApi.generateImage({
+      return { elementId: imageElementId }
+    })()
+
+    launchGenerationJob({
+      target: currentTarget,
+      mode: extraPayload.mode ?? 'single',
+      imageSize: extraPayload.imageSize ?? null,
+      prompt: '',
+      anchor: extraPayload.anchor ?? 'beside',
+      targetIds: [imageElementId],
+      buildPayload: async () => ({
         ...(currentTarget.path ? { path: currentTarget.path } : { name: currentTarget.name }),
-        session: sessionRef.current,
-        reference,
+        session: currentSession,
+        reference: await captureRefPromise,
         targetId: imageElementId,
         ...extraPayload,
-      })
-      if (res.applied) {
-        flash(res.summary || t('ai.done'))
-        return true
-      }
-      setFailure(res.summary || res.error || t('error.ops'))
-      return false
-    } catch (error) {
-      setFailure(error.payload?.summary || error.message)
-      return false
-    }
-  }, [flash, t])
+      }),
+    })
+    return true
+  }, [launchGenerationJob])
 
   /** Convert a single selected image into an editable Layered SVG Layer Frame via `/api/generate`. */
   const convertSelectedToSvg = useCallback(
@@ -1773,6 +1901,7 @@ function renderPanel(props) {
     const detail = { changed: 0, matched: 0, removed: 0, added: 0, nodes: 0, arrows: 0, error: null }
     let elements = api.getSceneElementsIncludingDeleted()
     let changed = false
+    const settledClientJobIds = []
     const drawing = { text: t('agent.drawing'), kind: 'info' }
     // An in-flight indicator, not a result: it must go away however the batch
     // ends, because a batch that only exports (or throws) never reaches the
@@ -1818,6 +1947,9 @@ function renderPanel(props) {
             elements = normalizeFrameChildrenOrder([...elements, ...added])
             detail.added += added.length
             changed = true
+          }
+          if (typeof op.clientJobId === 'string' && op.clientJobId !== '') {
+            settledClientJobIds.push(op.clientJobId)
           }
         } else if (op.kind === 'clear') {
           elements = []
@@ -1913,6 +2045,10 @@ function renderPanel(props) {
         suppressRef.current = true
         try {
           api.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+          if (settledClientJobIds.length > 0) {
+            const doneSet = new Set(settledClientJobIds)
+            setLocalJobs(prev => prev.filter(job => !doneSet.has(job.id)))
+          }
           await new Promise(requestAnimationFrame)
         } finally {
           suppressRef.current = false
@@ -1920,8 +2056,10 @@ function renderPanel(props) {
         dirtyRef.current = { key: latestRef.current.canvas, target, scene: sceneOf(api), rev: revRef.current }
         saved = await flush()
         if (detail.error === null) {
-          api.scrollToContent(undefined, { fitToContent: true, animate: true })
-          flash(t('agent.applied'))
+          if (settledClientJobIds.length === 0) {
+            api.scrollToContent(undefined, { fitToContent: true, animate: true })
+            flash(t('agent.applied'))
+          }
           settled = true
         }
       }
@@ -1943,16 +2081,25 @@ function renderPanel(props) {
   // Keep the polling loop stable while always running the newest handlers.
   latestRef.current = { canvas, target, theme, runOps, flush, t }
 
-  // Ask for agent operations while this canvas is on screen.
+  // Ask for agent operations and live pending generation jobs while this canvas is on screen.
   useEffect(() => {
     if (phase !== 'ready' || target === null) return undefined
     let cancelled = false
     let running = false
+    hostJobsSigRef.current = ''
+    setHostJobs([])
     const tick = async () => {
       if (cancelled || running) return
       running = true
       try {
         const payload = await canvasApi.ops(target, sessionRef.current)
+        if (!cancelled && Array.isArray(payload.pendingJobs)) {
+          const sig = payload.pendingJobs.map(j => `${j.id}:${j.status}:${j.rect?.x}:${j.rect?.y}`).join('|')
+          if (sig !== hostJobsSigRef.current) {
+            hostJobsSigRef.current = sig
+            setHostJobs(payload.pendingJobs)
+          }
+        }
         if (!cancelled && Array.isArray(payload.ops) && payload.ops.length > 0) {
           await latestRef.current.runOps(payload.ops)
         }
@@ -2141,6 +2288,7 @@ function renderPanel(props) {
   })()
 
   const showCanvas = phase === 'ready' && scene !== null
+  const visibleGenerationJobs = mergeHostAndLocalJobs(localJobs, hostJobs, currentKey)
 
   return (
     <div
@@ -2426,6 +2574,7 @@ function renderPanel(props) {
                   setAiSettingsOpen(true)
                 }
               }}
+              onSubmitJob={launchGenerationJob}
               onGenerated={msg => flash(msg)}
               onError={msg => setFailure(msg)}
             />
@@ -2477,6 +2626,14 @@ function renderPanel(props) {
             UIOptions={UI_OPTIONS}
           />
           <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} target={target} sessionId={sessionId} />
+          <GenerationOverlay
+            apiRef={apiRef}
+            jobs={visibleGenerationJobs}
+            t={t}
+            onCancel={cancelGenerationJob}
+            onRetry={retryGenerationJob}
+            onDismiss={dismissGenerationJob}
+          />
           <SelectionFloatingBar
             apiRef={apiRef}
             t={t}

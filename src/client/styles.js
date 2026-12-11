@@ -872,4 +872,150 @@ export const PANEL_CSS = `
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: 0 4px 16px rgb(0 0 0 / 20%);
 }
+/* Non-blocking Canvas generation placeholder overlay */
+@keyframes dxc-gen-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes dxc-gen-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.dxc-gen-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  overflow: hidden;
+}
+.dxc-gen-card {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1.5px dashed color-mix(in srgb, var(--color-primary, #6965db) 65%, transparent);
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent) 25%,
+    color-mix(in srgb, var(--color-primary, #6965db) 14%, var(--dsw-alias-bg-layer-1)) 50%,
+    color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent) 75%
+  );
+  background-size: 260% 100%;
+  animation: dxc-gen-shimmer 2.4s linear infinite;
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: hidden;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 10%);
+}
+.dxc-gen-card--replace {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 62%, transparent);
+  animation: none;
+  backdrop-filter: blur(5px);
+}
+.dxc-gen-card--error {
+  animation: none;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e03131) 70%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, var(--dsw-alias-state-error-primary, #e03131) 8%);
+}
+.dxc-gen-card--compact {
+  padding: 4px;
+}
+.dxc-gen-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  text-align: center;
+}
+.dxc-gen-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid color-mix(in srgb, var(--color-primary, #6965db) 24%, transparent);
+  border-top-color: var(--color-primary, #6965db);
+  animation: dxc-gen-spin 0.8s linear infinite;
+  flex: 0 0 auto;
+}
+.dxc-gen-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 88%, transparent);
+  border: 1px solid var(--dsw-alias-border-l1);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dxc-gen-badge--error {
+  color: var(--dsw-alias-state-error-primary, #e03131);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e03131) 45%, transparent);
+}
+.dxc-gen-prompt {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-secondary);
+  max-width: 240px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.dxc-gen-error-text {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--dsw-alias-state-error-primary, #e03131);
+  max-width: 260px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.dxc-gen-timer {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+.dxc-gen-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.dxc-gen-close:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+}
+.dxc-gen-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  pointer-events: auto;
+}
 `

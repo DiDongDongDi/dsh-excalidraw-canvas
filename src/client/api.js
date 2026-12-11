@@ -47,11 +47,12 @@ function get(path) {
  * @param body - JSON payload.
  * @returns the parsed body.
  */
-function post(path, body) {
+function post(path, body, signal = undefined) {
   return fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   }).then(decode)
 }
 
@@ -168,7 +169,7 @@ export const canvasApi = {
   /** Probe connectivity/auth for the active or candidate Image Backend. */
   testImageConfig: (body = {}) => post('/image-config/test', body),
   /** Generate or edit raster image(s) via the active Image Backend and place onto the Canvas. */
-  generateImage: (body) => post('/generate', body),
+  generateImage: (body, signal = undefined) => post('/generate', body, signal),
   /** Read canvas storage & asset compression preferences. */
   storageConfig: () => get('/storage-config'),
   /** Update canvas storage & asset compression preferences. */

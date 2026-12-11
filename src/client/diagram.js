@@ -5688,6 +5688,7 @@ export function rerouteArrows(elements) {
  * @returns live elements (each frame's children in z-order, followed by the frame).
  */
 export { normalizeFrameChildrenOrder } from './frame-layers.js'
+export { computePlaceholderRect } from './generation-jobs.js'
 
 export function imageElements(placements, frames = []) {
   const placementList = Array.isArray(placements) ? placements : []
