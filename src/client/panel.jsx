@@ -33,6 +33,7 @@ import {
   ThemeAutoIcon,
 } from './icons.jsx'
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
+import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { createClientWebpDerivative } from './image-compress.js'
 
 /**
@@ -754,6 +755,7 @@ function renderPanel(props) {
   const navigationRevision = navigation?.revision ?? 0
 
   const apiRef = useRef(null)
+  const canvasBoxRef = useRef(null)
   const revRef = useRef('0:0')
   const baseSceneRef = useRef(null)
   const syncedFileIdsRef = useRef(new Set())
@@ -2339,7 +2341,7 @@ function renderPanel(props) {
       )}
 
       {showCanvas && (
-        <div className="dxc-canvas">
+        <div ref={canvasBoxRef} className="dxc-canvas">
           <Excalidraw
             key={currentKey}
             excalidrawAPI={onApi}
@@ -2349,6 +2351,7 @@ function renderPanel(props) {
             onChange={onChange}
             UIOptions={UI_OPTIONS}
           />
+          <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} />
           <SelectionFloatingBar
             apiRef={apiRef}
             t={t}

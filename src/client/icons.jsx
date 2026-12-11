@@ -196,3 +196,47 @@ export function GearIcon(props) {
     }),
   ])
 }
+
+/** Open eye glyph for visible layer toggle. */
+export function EyeIcon(props) {
+  return frame(props, [
+    h('path', { key: 'arc', d: 'M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z' }),
+    h('circle', { key: 'pupil', cx: 8, cy: 8, r: 1.8 }),
+  ])
+}
+
+/** Crossed-out eye glyph for hidden layer toggle. */
+export function EyeOffIcon(props) {
+  return frame(props, [
+    h('path', { key: 'arc', d: 'M2.2 8c1.2-2.1 3.3-3.8 5.8-3.8 1 0 2 .3 2.8.8M13.8 8c-1.2 2.1-3.3 3.8-5.8 3.8-1 0-2-.3-2.8-.8' }),
+    h('path', { key: 'slash', d: 'M2.5 2.5l11 11' }),
+  ])
+}
+
+/** Closed padlock glyph for locked layer toggle. */
+export function LockIcon(props) {
+  return frame(props, [
+    h('rect', { key: 'body', x: 3.5, y: 7.2, width: 9, height: 6.3, rx: 1.4 }),
+    h('path', { key: 'shackle', d: 'M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9' }),
+  ])
+}
+
+/** Open padlock glyph for unlocked layer toggle. */
+export function UnlockIcon(props) {
+  return frame(props, [
+    h('rect', { key: 'body', x: 3.5, y: 7.2, width: 9, height: 6.3, rx: 1.4 }),
+    h('path', { key: 'shackle', d: 'M5.5 7.2V5.3a2.5 2.5 0 0 1 4.8-1' }),
+  ])
+}
+
+/** Six-dot vertical drag grip glyph for layer reordering. */
+export function GripIcon(props) {
+  return frame(props, [
+    h('circle', { key: 'a', cx: 6, cy: 4.2, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'b', cx: 10, cy: 4.2, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'c', cx: 6, cy: 8, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'd', cx: 10, cy: 8, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'e', cx: 6, cy: 11.8, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+    h('circle', { key: 'f', cx: 10, cy: 11.8, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+  ])
+}

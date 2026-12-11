@@ -1,0 +1,318 @@
+/**
+ * Pure state resolution and immutable element transforms for the Frame Layers
+ * panel embedded inside Excalidraw's left inspector (`图层` / `Layers`).
+ *
+ * Zero React/DOM imports so unit tests run directly in Node.
+ *
+ * Conventions:
+ * - Visual layer list is ordered **top-to-bottom = front-to-back** (highest
+ *   paint order first, matching Figma & Photoshop).
+ * - Excalidraw renders `elements[0]` at the back and `elements[n - 1]` at the
+ *   front, so reordering maps directly between visual list indices and scene
+ *   array slots while preserving strictly monotonic `index` fractional keys.
+ * - Visibility is modeled non-destructively via `opacity: 0`, `locked: true`,
+ *   and `customData.dshLayerHidden = { opacity, locked }` so hidden layers
+ *   become click-through and restore their exact original opacity & lock state
+ *   when shown again.
+ *
+ * @module dsh-excalidraw-canvas/client/frame-layers
+ */
+
+function nextVersionNonce(prev) {
+  const candidate = Math.floor(Math.random() * 2147483646) + 1
+  return candidate === prev ? (candidate % 2147483646) + 1 : candidate
+}
+
+function bumpElement(el, patch) {
+  return {
+    ...el,
+    ...patch,
+    version: (Number.isInteger(el.version) ? el.version : 1) + 1,
+    versionNonce: nextVersionNonce(el.versionNonce),
+    updated: Date.now(),
+  }
+}
+
+/** Whether an element is currently hidden via our layer-visibility toggle. */
+export function isLayerHidden(el) {
+  if (!el || typeof el !== 'object') return false
+  if (el.customData?.dshLayerHidden) return true
+  return el.opacity === 0
+}
+
+/** Build a short human-readable label for a layer element inside a frame. */
+export function describeLayerElement(el, boundTextByContainer, indexInType) {
+  const imgMeta = el.customData?.dshImage
+  if (imgMeta && typeof imgMeta === 'object') {
+    const parts = []
+    if (typeof imgMeta.layerId === 'string' && imgMeta.layerId.trim() !== '') parts.push(imgMeta.layerId.trim())
+    if (typeof imgMeta.label === 'string' && imgMeta.label.trim() !== '' && imgMeta.label.trim() !== imgMeta.layerId) {
+      parts.push(imgMeta.label.trim())
+    } else if (typeof imgMeta.role === 'string' && imgMeta.role.trim() !== '' && parts.length <= 1) {
+      parts.push(imgMeta.role.trim())
+    } else if (typeof imgMeta.prompt === 'string' && imgMeta.prompt.trim() !== '' && parts.length === 0) {
+      parts.push(imgMeta.prompt.trim().slice(0, 22))
+    }
+    if (parts.length > 0) return parts.join(' · ')
+  }
+  if (el.type === 'text') {
+    const raw = String(el.originalText ?? el.text ?? '').replace(/\s+/g, ' ').trim()
+    if (raw !== '') return raw.length > 24 ? `${raw.slice(0, 24)}…` : raw
+  }
+  const bound = boundTextByContainer.get(el.id)
+  if (bound) {
+    const clean = bound.replace(/\s+/g, ' ').trim()
+    if (clean !== '') return clean.length > 24 ? `${clean.slice(0, 24)}…` : clean
+  }
+  return `${el.type} #${indexInType}`
+}
+
+/**
+ * Determine whether the active Excalidraw selection belongs to a single Frame
+ * (either the Frame itself is selected, or all selected elements share one
+ * `frameId`) and build the front-to-back layer list for that Frame.
+ *
+ * @param elements - scene elements from `api.getSceneElements()`.
+ * @param appState - Excalidraw `appState`.
+ * @returns `{ frame, frameSelected, selectedIds, layers } | null`.
+ */
+export function resolveActiveFrame(elements, appState) {
+  if (!Array.isArray(elements) || !appState || typeof appState !== 'object') return null
+  if (appState.viewModeEnabled === true) return null
+
+  const selectedMap = appState.selectedElementIds ?? {}
+  const selectedIds = Object.keys(selectedMap).filter(id => selectedMap[id] === true)
+  if (selectedIds.length === 0) return null
+
+  const liveById = new Map()
+  const boundTextByContainer = new Map()
+  for (const el of elements) {
+    if (!el || el.isDeleted === true) continue
+    liveById.set(el.id, el)
+    if (el.type === 'text' && typeof el.containerId === 'string' && el.containerId !== '') {
+      boundTextByContainer.set(el.containerId, String(el.originalText ?? el.text ?? ''))
+    }
+  }
+
+  let activeFrameId = null
+  let frameSelected = false
+  if (selectedIds.length === 1) {
+    const sole = liveById.get(selectedIds[0])
+    if (!sole) return null
+    if (sole.type === 'frame') {
+      activeFrameId = sole.id
+      frameSelected = true
+    } else if (typeof sole.frameId === 'string' && sole.frameId !== '') {
+      activeFrameId = sole.frameId
+    }
+  } else {
+    // Multiple selected items: active if they all live inside the same frame (or include that frame + its children).
+    const candidateFrameIds = new Set()
+    for (const id of selectedIds) {
+      const el = liveById.get(id)
+      if (!el) continue
+      if (el.type === 'frame') {
+        candidateFrameIds.add(el.id)
+        frameSelected = true
+      } else if (typeof el.frameId === 'string' && el.frameId !== '') {
+        candidateFrameIds.add(el.frameId)
+      } else {
+        return null
+      }
+    }
+    if (candidateFrameIds.size === 1) {
+      activeFrameId = [...candidateFrameIds][0]
+    }
+  }
+
+  if (!activeFrameId) return null
+  const frame = liveById.get(activeFrameId)
+  if (!frame || frame.type !== 'frame') return null
+
+  const selectedSet = new Set(selectedIds)
+  // Collect direct live children in paint order (back -> front), excluding container-bound text labels.
+  const backToFront = []
+  for (const el of elements) {
+    if (!el || el.isDeleted === true) continue
+    if (el.frameId !== frame.id) continue
+    if (el.type === 'text' && typeof el.containerId === 'string' && el.containerId !== '') continue
+    backToFront.push(el)
+  }
+
+  // Assign friendly per-type numbering bottom-to-top (1 = backmost), then reverse to front-to-back for UI display.
+  const typeCounters = new Map()
+  const numbered = backToFront.map((el) => {
+    const count = (typeCounters.get(el.type) ?? 0) + 1
+    typeCounters.set(el.type, count)
+    return {
+      id: el.id,
+      type: el.type,
+      label: describeLayerElement(el, boundTextByContainer, count),
+      fileId: el.type === 'image' && typeof el.fileId === 'string' ? el.fileId : null,
+      hidden: isLayerHidden(el),
+      locked: el.locked === true,
+      selected: selectedSet.has(el.id),
+      opacity: typeof el.opacity === 'number' ? el.opacity : 100,
+      strokeColor: typeof el.strokeColor === 'string' ? el.strokeColor : null,
+      backgroundColor: typeof el.backgroundColor === 'string' ? el.backgroundColor : null,
+    }
+  })
+
+  return {
+    frame: {
+      id: frame.id,
+      name: typeof frame.name === 'string' && frame.name.trim() !== '' ? frame.name.trim() : 'Frame',
+    },
+    frameSelected,
+    selectedIds,
+    // Frontmost layer at index 0 (top of the list), backmost at the bottom.
+    layers: numbered.reverse(),
+  }
+}
+
+/**
+ * Reorder one layer inside `frameId` to `targetVisualIndex` (0 = frontmost/top
+ * of the visual layer list). Preserves every element outside the frame in place,
+ * keeps bound text elements immediately attached to their containers, and keeps
+ * Excalidraw's fractional `index` sequence strictly monotonic.
+ *
+ * @param elements - full scene elements (including deleted, if present).
+ * @param frameId - owning frame id.
+ * @param draggedId - id of the moved layer element.
+ * @param targetVisualIndex - 0-based destination index in the front-to-back visual list.
+ * @returns updated elements array, or the original array if no move is needed.
+ */
+export function reorderFrameLayer(elements, frameId, draggedId, targetVisualIndex) {
+  if (!Array.isArray(elements) || !frameId || !draggedId) return elements
+
+  // Group each direct live child of `frameId` with any bound text elements (`containerId === child.id`).
+  const boundByContainer = new Map()
+  const boundIds = new Set()
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i]
+    if (!el || el.isDeleted === true) continue
+    if (el.type === 'text' && typeof el.containerId === 'string' && el.containerId !== '') {
+      const list = boundByContainer.get(el.containerId) ?? []
+      list.push(el)
+      boundByContainer.set(el.containerId, list)
+      boundIds.add(el.id)
+    }
+  }
+
+  // Collect all slots occupied by frame children (and their bound texts) in paint order (back -> front).
+  const memberUnits = [] // each unit: { id, items: [el, ...boundTexts] }
+  const occupiedSlots = [] // array indices in `elements` occupied by frame member items
+  const occupiedIndices = [] // existing fractional `index` values at those slots
+  const memberItemIds = new Set()
+
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i]
+    if (!el || el.isDeleted === true) continue
+    if (el.frameId === frameId && !boundIds.has(el.id)) {
+      const attached = boundByContainer.get(el.id) ?? []
+      const items = [el, ...attached]
+      memberUnits.push({ id: el.id, items })
+      for (const item of items) memberItemIds.add(item.id)
+    }
+  }
+
+  if (memberUnits.length < 2) return elements
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i]
+    if (el && memberItemIds.has(el.id)) {
+      occupiedSlots.push(i)
+      occupiedIndices.push(el.index)
+    }
+  }
+
+  // Convert to front-to-back visual order, perform move, then convert back to back-to-front paint order.
+  const visual = [...memberUnits].reverse()
+  const fromVisual = visual.findIndex(u => u.id === draggedId)
+  if (fromVisual === -1) return elements
+  const clampedTarget = Math.max(0, Math.min(visual.length - 1, Math.round(targetVisualIndex)))
+  if (fromVisual === clampedTarget) return elements
+
+  const [moved] = visual.splice(fromVisual, 1)
+  visual.splice(clampedTarget, 0, moved)
+
+  const nextBackToFrontItems = visual.reverse().flatMap(u => u.items)
+  if (nextBackToFrontItems.length !== occupiedSlots.length) return elements
+
+  const nextElements = [...elements]
+  for (let k = 0; k < occupiedSlots.length; k += 1) {
+    const slot = occupiedSlots[k]
+    const item = nextBackToFrontItems[k]
+    const slotIndex = occupiedIndices[k]
+    const changedSlot = nextElements[slot]?.id !== item.id
+    nextElements[slot] = changedSlot
+      ? bumpElement(item, slotIndex !== undefined ? { index: slotIndex } : {})
+      : item
+  }
+  return nextElements
+}
+
+/**
+ * Toggle visibility of one layer (and any bound text attached to it) without
+ * deleting it. Hidden layers get `opacity: 0`, `locked: true`, and preserve
+ * their previous `{ opacity, locked }` in `customData.dshLayerHidden`.
+ */
+export function toggleLayerVisibility(elements, layerId) {
+  if (!Array.isArray(elements) || !layerId) return elements
+  const primary = elements.find(el => el && el.isDeleted !== true && el.id === layerId)
+  if (!primary) return elements
+  const currentlyHidden = isLayerHidden(primary)
+
+  return elements.map((el) => {
+    if (!el || el.isDeleted === true) return el
+    if (el.id !== layerId && el.containerId !== layerId) return el
+
+    if (currentlyHidden) {
+      const saved = el.customData?.dshLayerHidden
+      const restoredOpacity = typeof saved?.opacity === 'number' && saved.opacity > 0 ? saved.opacity : 100
+      const restoredLocked = typeof saved?.locked === 'boolean' ? saved.locked : false
+      const nextCustomData = el.customData && typeof el.customData === 'object' ? { ...el.customData } : undefined
+      if (nextCustomData) delete nextCustomData.dshLayerHidden
+      return bumpElement(el, {
+        opacity: restoredOpacity,
+        locked: restoredLocked,
+        customData: nextCustomData && Object.keys(nextCustomData).length > 0 ? nextCustomData : undefined,
+      })
+    }
+
+    const prevOpacity = typeof el.opacity === 'number' && el.opacity > 0 ? el.opacity : 100
+    const prevLocked = el.locked === true
+    return bumpElement(el, {
+      opacity: 0,
+      locked: true,
+      customData: {
+        ...(el.customData && typeof el.customData === 'object' ? el.customData : {}),
+        dshLayerHidden: { opacity: prevOpacity, locked: prevLocked },
+      },
+    })
+  })
+}
+
+/**
+ * Toggle lock state of one layer (and any bound text attached to it).
+ * If the layer is currently hidden, also updates `dshLayerHidden.locked` so
+ * unhiding later honours the user's explicit lock choice.
+ */
+export function toggleLayerLock(elements, layerId) {
+  if (!Array.isArray(elements) || !layerId) return elements
+  const primary = elements.find(el => el && el.isDeleted !== true && el.id === layerId)
+  if (!primary) return elements
+  const nextLocked = primary.locked !== true
+
+  return elements.map((el) => {
+    if (!el || el.isDeleted === true) return el
+    if (el.id !== layerId && el.containerId !== layerId) return el
+    const patch = { locked: nextLocked }
+    if (el.customData?.dshLayerHidden) {
+      patch.customData = {
+        ...el.customData,
+        dshLayerHidden: { ...el.customData.dshLayerHidden, locked: nextLocked },
+      }
+    }
+    return bumpElement(el, patch)
+  })
+}
