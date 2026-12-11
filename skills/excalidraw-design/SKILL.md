@@ -60,7 +60,8 @@ When the user asks for a poster, campaign visual, illustration, or creative artw
 ### 2. Inspecting & redrawing a selection (`excalidraw_view_selection` → `excalidraw_generate_image`)
 
 - Call `excalidraw_view_selection` first to see what the user drew, annotated, or selected (returns a PNG snapshot + element/provenance metadata; when the panel is closed, pass explicit `elementIds` or `frameId`).
-- Call `excalidraw_generate_image` with `reference: "selection"` (or `{ elementId }` for a single image element, `{ path }`, or `{ attachmentId }`), and set `anchor: "right"` / `"beside"` (to compare side by side) or `anchor: "replace"` (to swap in place).
+- Call `excalidraw_generate_image` with `reference: "selection"` (or `{ elementId }` for one Canvas element, `{ elementIds: [...] }` for a whole hand-drawn sketch, `{ path }`, or `{ attachmentId }`), and set `anchor: "right"` / `"beside"` (to compare side by side) or `anchor: "replace"` (to swap in place).
+- **A sketch is usually several strokes.** `"selection"` only works while the user actually has it selected; `{ elementId }` sends one element as one reference image. When the drawing you must follow is made of several shapes/strokes, pass them together as `{ elementIds: ["<circle>", "<wave>"] }` so they render as ONE combined reference image that keeps the composition, and the result lands beside them for comparison.
 
 ### 3. Picking `mode` on `excalidraw_generate_image` (all 6 modes)
 

@@ -28,6 +28,8 @@ test('every reference element is collected, deduplicated', () => {
   assert.deepEqual(referenceTargetIds([{ elementId: 'a' }, { elementId: 'a' }, { elementId: 'b' }]), ['a', 'b'])
   assert.deepEqual(referenceTargetIds({ elementId: 'solo' }), ['solo'])
   assert.deepEqual(referenceTargetIds([{ path: 'shot.png' }, { attachmentId: 'sha256:0' }]), [])
+  assert.deepEqual(referenceTargetIds({ elementIds: ['moon', 'wave'] }), ['moon', 'wave'])
+  assert.deepEqual(referenceTargetIds([{ elementId: 'a' }, { elementIds: ['a', 'b'] }]), ['a', 'b'])
 })
 
 test('a "selection" reference cannot anchor, so it stays below', () => {

@@ -52,9 +52,9 @@ export const inject = ['tools', 'webServer']
 /**
  * Collect the Canvas elements a generated image was derived from.
  *
- * `reference` may be `"selection"`, `{ elementId }`, or an array of those; only
- * explicit `elementId`s are usable for placement, because a selection resolves
- * to whatever the user happened to have selected.
+ * `reference` may be `"selection"`, `{ elementId }`, `{ elementIds }`, or an array
+ * of those; only explicit ids are usable for placement, because a selection
+ * resolves to whatever the user happened to have selected.
  * @param reference - the tool's `reference` argument.
  * @returns the unique element ids, in the order they were given.
  */
@@ -64,6 +64,11 @@ export function referenceTargetIds(reference) {
     if (entry === null || typeof entry !== 'object') return
     const elementId = entry.elementId
     if (typeof elementId === 'string' && elementId !== '') ids.push(elementId)
+    if (Array.isArray(entry.elementIds)) {
+      for (const id of entry.elementIds) {
+        if (typeof id === 'string' && id !== '') ids.push(id)
+      }
+    }
   }
   if (Array.isArray(reference)) reference.forEach(collect)
   else collect(reference)
@@ -2705,10 +2710,13 @@ export async function apply(ctx, config) {
       const id = enqueue(identity.key, { kind: 'snapshot', scale, elementIds, frameId })
       const outcome = await waitForApply(identity.key, [id], config.exportTimeoutMs)
       if (outcome.answered === true && outcome.applied === true && outcome.detail) {
-        if (outcome.detail.empty === true) {
+        // An open panel can only snapshot what the user has selected. A scoped request
+        // (explicit elementIds/frameId) must still fall through to the headless renderer
+        // below, so shapes and freedraw strokes are referenceable and not just images.
+        if (outcome.detail.empty === true && elementIds === undefined && frameId === undefined) {
           return { ok: true, empty: true, panelClosed: false, elements: [] }
         }
-        if (typeof outcome.detail.pngBase64 === 'string' && outcome.detail.pngBase64 !== '') {
+        if (outcome.detail.empty !== true && typeof outcome.detail.pngBase64 === 'string' && outcome.detail.pngBase64 !== '') {
           const bytes = Buffer.from(outcome.detail.pngBase64, 'base64')
           const dims = imageSize(bytes, 'image/png')
           return {
@@ -2949,6 +2957,19 @@ export async function apply(ctx, config) {
         out.push({ bytes, mimeType: entry.mimeType ?? sniffImage(bytes) ?? 'image/png', sourceRef: entry.sourceRef ?? 'selection' })
         continue
       }
+      if (Array.isArray(entry?.elementIds) && entry.elementIds.length > 0) {
+        // A hand-drawn sketch is often several strokes; render them as ONE reference
+        // image so the model sees the composition instead of loose fragments.
+        const ids = entry.elementIds.map(String).filter(id => id !== '')
+        if (ids.length === 0) continue
+        const snap = await captureSelectionSnapshot(target, { elementIds: ids, scale: 2 })
+        if (snap.empty || !snap.bytes) {
+          const why = snap.reason ? ` (${String(snap.reason)})` : ''
+          throw new Error(`Cannot resolve reference elements ${ids.join(', ')} on Canvas "${target.name}".${why}`)
+        }
+        out.push({ bytes: snap.bytes, mimeType: snap.mediaType ?? 'image/png', sourceRef: `elements:${ids.join(',')}` })
+        continue
+      }
       if (typeof entry?.elementId === 'string' && entry.elementId !== '') {
         const doc = await readDocument(target.file)
         const el = (doc.scene?.elements ?? []).find(e => e?.isDeleted !== true && e.id === entry.elementId)
@@ -2969,7 +2990,8 @@ export async function apply(ctx, config) {
         } else {
           const snap = await captureSelectionSnapshot(target, { elementIds: [entry.elementId], scale: 2 })
           if (snap.empty || !snap.bytes) {
-            throw new Error(`Cannot resolve reference element "${entry.elementId}" on Canvas "${target.name}".`)
+            const why = snap.reason ? ` (${String(snap.reason)})` : ''
+            throw new Error(`Cannot resolve reference element "${entry.elementId}" on Canvas "${target.name}": the element is not an image and its snapshot produced no pixels${why}.`)
           }
           out.push({ bytes: snap.bytes, mimeType: snap.mediaType ?? 'image/png', sourceRef: `element:${entry.elementId}` })
         }
@@ -3745,7 +3767,12 @@ export async function apply(ctx, config) {
     additionalProperties: false,
     properties: {
       selection: { type: 'boolean', description: 'Use the live Canvas Selection Snapshot as reference.' },
-      elementId: { type: 'string', description: 'Existing Canvas image or shape element id.' },
+      elementId: { type: 'string', description: 'Existing Canvas element id: an image reuses its stored bytes, a shape or freedraw stroke is rendered as a scoped snapshot.' },
+      elementIds: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Several Canvas element ids rendered as ONE combined reference image, so a sketch made of several strokes keeps its composition.',
+      },
       path: { type: 'string', description: 'Workspace-relative or absolute image file path.' },
       attachmentId: { type: 'string', description: 'DSH attachment id ("sha256:...").' },
     },

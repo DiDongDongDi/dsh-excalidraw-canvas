@@ -189,3 +189,42 @@ test('excalidraw_view_selection falls back to headless render when panel is clos
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('a scoped snapshot still renders when an open panel reports an empty selection', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-snap-scoped-'))
+  try {
+    const { tools, routes } = await bootPlugin(workspace, { withAttachments: false })
+    const draw = tools.get('excalidraw_draw')
+    const viewSelection = tools.get('excalidraw_view_selection')
+    await draw.execute({
+      name: 'scoped-sketch',
+      nodes: [{ id: 'moon', label: 'Moon' }, { id: 'wave', label: 'Wave' }],
+    }, {})
+
+    // Activate the panel, then have it answer "nothing selected" for a scoped request.
+    await callRoute(routes, '/plugins/dsh-excalidraw-canvas/api/ops', { query: 'name=scoped-sketch' })
+    const pending = viewSelection.execute({ name: 'scoped-sketch', elementIds: ['moon', 'wave'] }, {})
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const polled = await callRoute(routes, '/plugins/dsh-excalidraw-canvas/api/ops', { query: 'name=scoped-sketch' })
+    assert.equal(polled.body.ops.length, 1)
+    await callRoute(routes, '/plugins/dsh-excalidraw-canvas/api/ops', {
+      method: 'POST',
+      body: {
+        name: 'scoped-sketch',
+        ack: true,
+        ids: [polled.body.ops[0].id],
+        applied: true,
+        detail: { empty: true, elements: [] },
+      },
+    })
+
+    const result = await pending
+    // The empty panel answer must not dead-end: the scoped elements still resolve.
+    assert.equal(result.selectedCount, 2, 'both scoped elements must be reported')
+    assert.match(result.digest, /moon/)
+    assert.match(result.digest, /wave/)
+    assert.doesNotMatch(result.digest, /nothing is selected/i)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
