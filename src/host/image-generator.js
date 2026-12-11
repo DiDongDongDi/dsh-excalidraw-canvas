@@ -644,6 +644,67 @@ function isUnsupportedTaskFallback(status, detail) {
   return /\btask\b|imageConfig|image_config|unknown\s+name|unknown\s+field|unsupported|unrecognized/i.test(detail)
 }
 
+const GEMINI_ASPECT_RATIOS = [
+  { label: '1:1', value: 1 },
+  { label: '4:3', value: 4 / 3 },
+  { label: '3:4', value: 3 / 4 },
+  { label: '3:2', value: 3 / 2 },
+  { label: '2:3', value: 2 / 3 },
+  { label: '5:4', value: 5 / 4 },
+  { label: '4:5', value: 4 / 5 },
+  { label: '16:9', value: 16 / 9 },
+  { label: '9:16', value: 9 / 16 },
+]
+
+/** Map natural pixel dimensions to the nearest official Gemini Nano Banana 3 aspect ratio string. */
+export function inferGeminiAspectRatio(width, height) {
+  const w = Number(width)
+  const h = Number(height)
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return undefined
+  const target = w / h
+  let best = GEMINI_ASPECT_RATIOS[0]
+  let bestDist = Infinity
+  for (const candidate of GEMINI_ASPECT_RATIOS) {
+    const dist = Math.abs(Math.log(target / candidate.value))
+    if (dist < bestDist) {
+      bestDist = dist
+      best = candidate
+    }
+  }
+  return best.label
+}
+
+/**
+ * Build an explicit Nano Banana 3 `SVG_LAYERING` instruction so text is NEVER
+ * baked into raster `<image>` layers and 3D text-behind-subject depth occlusion
+ * stays cleanly sandwiched in back-to-front SVG paint order.
+ */
+export function buildLayeredSvgPrompt({ prompt = '', hasReference = false, aspectRatio = '' } = {}) {
+  const userText = String(prompt ?? '').trim()
+  if (hasReference) {
+    const extra = userText !== '' ? `\nAdditional user direction: ${userText}` : ''
+    return 'Decompose this exact reference image into a clean, self-contained Layered SVG (`image/svg+xml`) '
+      + 'preserving its EXACT original framing, camera perspective, lighting, colors, and aspect ratio'
+      + (aspectRatio ? ` (${aspectRatio})` : '')
+      + ' — do NOT crop, re-center, pad, or re-compose the photography.\n'
+      + 'Strict layer structure in back-to-front SVG paint order:\n'
+      + '1. Bottom `<image id="background-plate">`: full-canvas opaque background photo with ALL text completely removed and cleanly inpainted.\n'
+      + '2. Live editable `<text>` elements for EVERY visible title, subtitle, Chinese/English copy, badge text, and caption at its exact original position, size, weight, alignment, and color. STRICTLY NEVER rasterize or bake any text pixels into any `<image>` layer.\n'
+      + '3. Foreground occluding `<image id="foreground-subject">` (ONLY if a subject such as a bridge tower, person, or product overlaps text): isolate ONLY the occluding foreground subject onto a 100% transparent RGBA PNG at its EXACT original pixel coordinates and scale, with ALL text removed, placed AFTER the occluded `<text>` in SVG order so true 3D text-behind-subject occlusion is preserved while the `<text>` remains independently editable.\n'
+      + '4. Decorative vector shapes, badges, borders, and dividers as clean `<g>` vector elements using `<defs>`.'
+      + extra
+  }
+  const base = userText !== ''
+    ? userText
+    : 'Create a polished commercial poster design with clean visual hierarchy and live editable typography.'
+  return `${base}\n`
+    + 'Structure the Layered SVG cleanly in back-to-front paint order: '
+    + '(1) opaque `<image id="background-plate">` background with ZERO baked-in text, '
+    + '(2) every headline, subtitle, badge copy, and caption as separate live editable `<text>` elements (never rasterized inside `<image>`), '
+    + '(3) if any hero foreground subject overlaps background typography for 3D depth, place that hero subject on a separate transparent RGBA `<image id="foreground-subject">` layer AFTER the occluded `<text>` so the text stays editable behind it, '
+    + '(4) decorative vector badges/frames as clean `<g>` elements with `<defs>`.'
+}
+
 /**
  * Shared Gemini Nano Banana 3 task transport: calls `:generateContent` first
  * (for broad compatibility with official endpoints and Gemini relays) and
@@ -655,6 +716,7 @@ async function postGeminiTaskWithFallback({
   model,
   contentsParts,
   imageConfig,
+  thinkingLevel,
   responseModalities = ['IMAGE'],
   interactionInput,
   interactionConfig,
@@ -664,6 +726,11 @@ async function postGeminiTaskWithFallback({
 }) {
   const base = backend.baseUrl.replace(/\/+$/, '')
   const url = `${base}/models/${encodeURIComponent(model)}:generateContent`
+  const generationConfig = {
+    responseModalities,
+    ...(imageConfig && Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
+    ...(typeof thinkingLevel === 'string' && thinkingLevel !== '' ? { thinkingConfig: { thinkingLevel: thinkingLevel.toUpperCase() } } : {}),
+  }
   let res
   try {
     res = await fetchWithTimeout(url, {
@@ -674,10 +741,7 @@ async function postGeminiTaskWithFallback({
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: contentsParts }],
-        generationConfig: {
-          responseModalities,
-          ...(imageConfig && Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
-        },
+        generationConfig,
       }),
     }, timeoutMs, signal)
   } catch (error) {
@@ -724,6 +788,7 @@ export async function generateLayeredSvg({
   references = [],
   aspectRatio,
   imageSize = '2K',
+  thinkingLevel,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal,
 }) {
@@ -735,9 +800,11 @@ export async function generateLayeredSvg({
       error: `Layered SVG generation needs a Gemini Nano Banana 3 Image Backend; the active one is "${backend?.provider}".`,
     }
   }
-  const textPrompt = typeof prompt === 'string' && prompt.trim() !== ''
-    ? prompt.trim()
-    : 'Convert this design into a clean structured layered SVG with editable <text> elements and grouped visual layers.'
+  const hasReference = Array.isArray(references) && references.length > 0
+  const textPrompt = buildLayeredSvgPrompt({ prompt, hasReference, aspectRatio })
+  const effectiveThinking = typeof thinkingLevel === 'string' && thinkingLevel.trim() !== ''
+    ? thinkingLevel.trim()
+    : (hasReference ? 'high' : 'medium')
 
   const model = resolveNanoBananaModel(backend)
   const contentsParts = []
@@ -756,15 +823,17 @@ export async function generateLayeredSvg({
     ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspectRatio } : {}),
     ...(typeof imageSize === 'string' && imageSize !== '' ? { imageSize } : {}),
   }
-  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 180_000) : 180_000
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 300_000) : 300_000
   const outcome = await postGeminiTaskWithFallback({
     backend,
     model,
     contentsParts,
     imageConfig,
+    thinkingLevel: effectiveThinking,
     responseModalities: ['TEXT', 'IMAGE'],
     interactionInput,
     interactionConfig: {
+      thinking_level: effectiveThinking.toLowerCase(),
       image_config: {
         task: 'svg_layering',
         ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),

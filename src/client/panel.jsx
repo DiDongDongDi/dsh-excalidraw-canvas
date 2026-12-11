@@ -1854,13 +1854,13 @@ function renderPanel(props) {
     [runSingleImageAction],
   )
 
-  /** Delegate single-image layer decomposition to the conversation agent for dynamic depth analysis. */
-  const splitSelectedLayers = useCallback(async (imageElementId) => {
+  /** Send the selected image + a brief template into the DSH chat composer for multimodal Agent workflows. */
+  const sendImageBriefToAgent = useCallback(async (imageElementId, briefKey) => {
     const api = apiRef.current
     const currentTarget = latestRef.current.target
     if (api === null || currentTarget === null) return
     const label = targetLabel(currentTarget) || 'canvas'
-    const brief = t('ai.splitBrief')
+    const brief = t(briefKey)
       .replaceAll('{canvas}', label)
       .replaceAll('{elementId}', imageElementId)
     try {
@@ -1884,6 +1884,18 @@ function renderPanel(props) {
       setFailure(`${t('send.failed')}: ${error.message}`)
     }
   }, [flash, t])
+
+  /** Delegate single-image layer decomposition to the conversation agent for dynamic depth analysis. */
+  const splitSelectedLayers = useCallback(
+    imageElementId => sendImageBriefToAgent(imageElementId, 'ai.splitBrief'),
+    [sendImageBriefToAgent],
+  )
+
+  /** Delegate 3D text-behind-subject editable poster decomposition (`banana3-3d-poster` style) to the Agent. */
+  const splitSelected3dPoster = useCallback(
+    imageElementId => sendImageBriefToAgent(imageElementId, 'ai.split3dPosterBrief'),
+    [sendImageBriefToAgent],
+  )
 
   /**
    * Apply the agent operations queued for this canvas.
@@ -2640,6 +2652,7 @@ function renderPanel(props) {
             onRedrawSelection={redrawSelection}
             onInpaintMask={inpaintMaskedSelection}
             onSplitLayers={splitSelectedLayers}
+            onSplit3dPoster={splitSelected3dPoster}
             onConvertToSvg={convertSelectedToSvg}
             onOpenCustomLayers={id => setAiPopover({ mode: 'layers', referenceElementId: id })}
             onUpscaleImage={upscaleSelectedImage}

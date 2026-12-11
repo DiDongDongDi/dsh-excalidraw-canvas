@@ -868,7 +868,7 @@ const POLL_INTERVAL_MS = 60
 
 /** Floating capsule toolbar rendered above active Excalidraw selections. */
 export function SelectionFloatingBar(props) {
-  const { apiRef, t, onRedrawSelection, onInpaintMask, onSplitLayers, onConvertToSvg, onOpenCustomLayers, onUpscaleImage, onSendSelection } = props
+  const { apiRef, t, onRedrawSelection, onInpaintMask, onSplitLayers, onSplit3dPoster, onConvertToSvg, onOpenCustomLayers, onUpscaleImage, onSendSelection } = props
   const [bar, setBar] = useState(HIDDEN_BAR)
   const [activeDrawer, setActiveDrawer] = useState(null) // null | 'redraw' | 'split' | 'upscale'
   const [redrawPrompt, setRedrawPrompt] = useState('')
@@ -1078,15 +1078,17 @@ export function SelectionFloatingBar(props) {
       )}
 
       {activeDrawer === 'split' && bar.singleImageId !== null && (
-        <div className="dxc-ai-inline" style={{ width: '240px' }}>
-          <button
-            type="button"
-            className="dxc-button dxc-primary"
-            disabled={busy}
-            onClick={() => { setActiveDrawer(null); void onSplitLayers(bar.singleImageId) }}
-          >
-            {t('ai.splitAuto')}
-          </button>
+        <div className="dxc-ai-inline" style={{ width: '256px' }}>
+          {onSplit3dPoster && (
+            <button
+              type="button"
+              className="dxc-button dxc-primary"
+              disabled={busy}
+              onClick={() => { setActiveDrawer(null); void onSplit3dPoster(bar.singleImageId) }}
+            >
+              {t('ai.split3dPoster')}
+            </button>
+          )}
           {onConvertToSvg && (
             <button
               type="button"
@@ -1101,6 +1103,14 @@ export function SelectionFloatingBar(props) {
               {t('ai.convertToSvg')}
             </button>
           )}
+          <button
+            type="button"
+            className="dxc-button"
+            disabled={busy}
+            onClick={() => { setActiveDrawer(null); void onSplitLayers(bar.singleImageId) }}
+          >
+            {t('ai.splitAuto')}
+          </button>
           <button
             type="button"
             className="dxc-button"

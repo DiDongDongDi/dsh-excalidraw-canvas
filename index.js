@@ -29,7 +29,7 @@ import {
 import { exportSceneHeadless } from './src/host/headless-export.js'
 import { commitWithRetry } from './src/host/guarded-write.js'
 import { clampConcurrency, publicImageConfig, resolveImageBackend, saveImageConfig, testImageBackend } from './src/host/image-settings.js'
-import { decomposeImage, generateImagesBatch, generateLayeredSvg, inpaintWithMask, segmentImage, upscaleImage } from './src/host/image-generator.js'
+import { decomposeImage, generateImagesBatch, generateLayeredSvg, inferGeminiAspectRatio, inpaintWithMask, segmentImage, upscaleImage } from './src/host/image-generator.js'
 import { buildLayeredSvgPlacements, parseSvgToLayers } from './src/host/svg-layers.js'
 import { readStorageSettings, saveStorageSettings } from './src/host/storage-settings.js'
 import {
@@ -1656,6 +1656,88 @@ export async function apply(ctx, config) {
       return { placements, frames: [], removeIds }
     }
 
+    if (layout === 'layered_frame') {
+      const frameName = typeof options.compositeLabel === 'string' && options.compositeLabel.trim() !== ''
+        ? options.compositeLabel.trim()
+        : 'Layered Poster'
+      const cellW = Math.max(...sizes.map(size => Math.round(height * (size.width / size.height) * 10) / 10))
+      const origin = resolveBlockOrigin({ anchor, bounds, hasContent, targetBox, blockWidth: cellW, blockHeight: height, gap, x: options.x, y: options.y })
+      const frameId = `frame-${randomUUID().slice(0, 8)}`
+      const frames = [{ id: frameId, name: frameName, x: Math.round(origin.x * 10) / 10, y: Math.round(origin.y * 10) / 10, width: cellW, height }]
+
+      const combined = []
+      for (let index = 0; index < sizes.length; index += 1) {
+        const w = Math.round(height * (sizes[index].width / sizes[index].height) * 10) / 10
+        const customData = customDataFor(index)
+        const meta = metadataList[index] ?? {}
+        const z = Number.isFinite(meta.z) ? meta.z : (Number.isFinite(meta.provenance?.z) ? meta.provenance.z : (index + 1) * 10)
+        combined.push({
+          z,
+          order: index,
+          placement: {
+            id: `image-${randomUUID().slice(0, 8)}`,
+            type: 'image',
+            fileId: files[index].id,
+            frameId,
+            x: Math.round((origin.x + (cellW - w) / 2) * 10) / 10,
+            y: Math.round(origin.y * 10) / 10,
+            width: w,
+            height,
+            ...(customData ? { customData } : {}),
+          },
+        })
+      }
+
+      const textSpecs = Array.isArray(options.texts) ? options.texts : []
+      for (let tIdx = 0; tIdx < textSpecs.length; tIdx += 1) {
+        const spec = textSpecs[tIdx]
+        if (!spec || typeof spec.text !== 'string' || spec.text.trim() === '') continue
+        const fontSize = Math.max(8, Math.round(Number(spec.fontSize ?? Math.round(height * 0.12))))
+        const textAlign = spec.textAlign === 'center' || spec.textAlign === 'right' ? spec.textAlign : 'left'
+        const xRatio = Number.isFinite(spec.xRatio) ? spec.xRatio : (textAlign === 'center' ? 0.5 : (textAlign === 'right' ? 0.92 : 0.08))
+        const yRatio = Number.isFinite(spec.yRatio) ? spec.yRatio : 0.15
+        const anchorX = Math.round((origin.x + cellW * xRatio) * 10) / 10
+        const y = Math.round((origin.y + height * yRatio) * 10) / 10
+        const z = Number.isFinite(spec.z) ? spec.z : 15 + tIdx
+        const layerId = typeof spec.layerId === 'string' && spec.layerId.trim() !== '' ? spec.layerId.trim() : `T${tIdx + 1}`
+        combined.push({
+          z,
+          order: sizes.length + tIdx,
+          placement: {
+            id: `text-${randomUUID().slice(0, 8)}`,
+            type: 'text',
+            frameId,
+            text: spec.text,
+            x: anchorX,
+            y,
+            anchorX,
+            fontSize,
+            fontFamily: Number.isFinite(spec.fontFamily) ? spec.fontFamily : 7,
+            textAlign,
+            strokeColor: typeof spec.color === 'string' && spec.color.trim() !== '' ? spec.color.trim() : '#ffffff',
+            roughness: 0,
+            opacity: Number.isFinite(spec.opacity) ? Math.max(0, Math.min(100, Math.round(spec.opacity))) : 100,
+            angle: Number.isFinite(spec.angle) ? spec.angle : 0,
+            customData: {
+              dshImage: {
+                layerId,
+                role: 'text',
+                z,
+                createdAt: new Date().toISOString(),
+              },
+            },
+          },
+        })
+      }
+
+      combined.sort((a, b) => (a.z - b.z) || (a.order - b.order))
+      return {
+        placements: combined.map(entry => entry.placement),
+        frames,
+        removeIds,
+      }
+    }
+
     if (layout === 'frames') {
       const includeComposite = options.includeComposite !== false && sizes.length > 1
       const compositeLabel = typeof options.compositeLabel === 'string' && options.compositeLabel.trim() !== ''
@@ -2379,16 +2461,39 @@ export async function apply(ctx, config) {
           properties: {
             path: { type: 'string', description: 'png/jpeg/webp/gif file: workspace-relative or absolute.' },
             attachmentId: { type: 'string', description: 'Conversation attachment id ("sha256:..."), instead of a path.' },
+            elementId: { type: 'string', description: 'Existing Canvas image element id (reuses its stored image bytes without re-reading disk).' },
+            z: { type: 'number', description: 'Explicit Z-order for layout "layered_frame" (smaller = further back, e.g. 10 for background plate, 30 for foreground RGBA subject).' },
             label: { type: 'string', description: 'Optional Layer Frame title when layout is "frames".' },
             excludeFromComposite: { type: 'boolean', description: 'When true in "frames" layout (e.g. Original reference plate), omit from the stacked composite frame.' },
             provenance: provenanceShape,
           },
         },
       },
+      texts: {
+        type: 'array',
+        description: 'For layout "layered_frame": native double-click-editable Excalidraw text layers interleaved by numeric `z` between background and foreground images (e.g. z=20 sits behind a z=30 foreground RGBA cutout for true 3D text-behind-subject posters!).',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            text: { type: 'string', required: true, description: 'Editable text content (use \\n for multi-line).' },
+            z: { type: 'number', description: 'Z-order relative to images (e.g. z=20 between L1 z=10 background and L3 z=30 foreground cutout, or z=40 in front of foreground).' },
+            xRatio: { type: 'number', description: 'Normalized horizontal anchor inside the Layer Frame (0..1, e.g. 0.5 for center).' },
+            yRatio: { type: 'number', description: 'Normalized vertical top offset inside the Layer Frame (0..1, e.g. 0.14 for top headline).' },
+            fontSize: { type: 'number', description: 'Font size in scene units (e.g. 72-110 for display headline, 18-26 for subtitle).' },
+            fontFamily: { type: 'integer', description: 'Excalidraw font slot: 7 bold display (Smiley Sans CJK), 9 serif (Source Han Serif CJK), 6 clean sans, 5 hand, 3 mono.' },
+            textAlign: { type: 'string', enum: ['left', 'center', 'right'], description: 'Horizontal text alignment (default "left").' },
+            color: { type: 'string', description: 'Hex/CSS text color sampled from the artwork palette (default "#ffffff").' },
+            opacity: { type: 'number', description: 'Opacity 0..100 (default 100).' },
+            angle: { type: 'number', description: 'Rotation in radians (default 0).' },
+            layerId: { type: 'string', description: 'Friendly layer id shown in the Frame Layers panel (e.g. "L2-Title").' },
+          },
+        },
+      },
       layout: {
         type: 'string',
-        enum: ['row', 'grid', 'frames', 'stack'],
-        description: 'row (default), grid (wraps after columns), frames (named Layer Frames + optional composite), or stack (identical coordinates).',
+        enum: ['row', 'grid', 'frames', 'stack', 'layered_frame'],
+        description: 'row (default), grid (wraps after columns), frames (one Layer Frame per image + composite), stack (identical coordinates), or layered_frame (ONE hybrid Layer Frame merging `images` + editable `texts` sorted by `z` for 3D text-behind-subject posters).',
       },
       includeComposite: {
         type: 'boolean',
@@ -2440,38 +2545,56 @@ export async function apply(ctx, config) {
       const files = []
       const sizes = []
       let total = 0
+      const hydratedDoc = entries.some(e => typeof e.elementId === 'string' && e.elementId !== '')
+        ? await readDocument(target.file, { hydrate: true, preferOriginal: true })
+        : document
+      const sceneFiles = hydratedDoc.scene?.files ?? {}
+      const sceneElements = hydratedDoc.scene?.elements ?? []
       for (const [index, entry] of entries.entries()) {
-        let file = undefined
-        if (typeof entry.attachmentId === 'string' && entry.attachmentId !== '') {
-          file = await attachmentPath(entry.attachmentId)
-          if (file === undefined) {
-            return {
-              applied: false,
-              summary: `No stored image for attachment ${entry.attachmentId}. `
-                + 'Pass its file path as "path" instead.',
-            }
-          }
-        } else if (typeof entry.path === 'string' && entry.path !== '') {
-          file = resolve(target.root, entry.path)
-        } else {
-          return { applied: false, summary: `Image ${index + 1} needs a "path" or an "attachmentId".` }
-        }
         let raw
-        try {
-          raw = await readFile(file)
-        } catch (error) {
-          return { applied: false, summary: `Cannot read ${file}: ${error.message}` }
+        let sourceName = `image-${index + 1}`
+        if (typeof entry.elementId === 'string' && entry.elementId !== '') {
+          const el = sceneElements.find(item => item && !item.isDeleted && item.id === entry.elementId)
+          const fileObj = el?.fileId ? sceneFiles[el.fileId] : null
+          if (!fileObj?.dataURL) {
+            return { applied: false, summary: `Cannot find stored image for elementId "${entry.elementId}" on canvas "${canvas}".` }
+          }
+          const b64 = String(fileObj.dataURL).split(',')[1] ?? ''
+          raw = Buffer.from(b64, 'base64')
+          sourceName = entry.elementId
+        } else {
+          let file = undefined
+          if (typeof entry.attachmentId === 'string' && entry.attachmentId !== '') {
+            file = await attachmentPath(entry.attachmentId)
+            if (file === undefined) {
+              return {
+                applied: false,
+                summary: `No stored image for attachment ${entry.attachmentId}. `
+                  + 'Pass its file path as "path" instead.',
+              }
+            }
+          } else if (typeof entry.path === 'string' && entry.path !== '') {
+            file = resolve(target.root, entry.path)
+          } else {
+            return { applied: false, summary: `Image ${index + 1} needs a "path", "attachmentId", or "elementId".` }
+          }
+          sourceName = basename(file)
+          try {
+            raw = await readFile(file)
+          } catch (error) {
+            return { applied: false, summary: `Cannot read ${file}: ${error.message}` }
+          }
         }
         if (raw.length > limit) {
-          return { applied: false, summary: `${basename(file)} is larger than 20 MB; use a smaller copy.` }
+          return { applied: false, summary: `${sourceName} is larger than 20 MB; use a smaller copy.` }
         }
         const mimeType = sniffImage(raw)
         if (mimeType === undefined) {
-          return { applied: false, summary: `${basename(file)} is not a png, jpeg, webp, or gif image.` }
+          return { applied: false, summary: `${sourceName} is not a png, jpeg, webp, or gif image.` }
         }
         const size = imageSize(raw, mimeType)
         if (size === undefined || size.width === 0 || size.height === 0) {
-          return { applied: false, summary: `Cannot read the pixel size of ${basename(file)}.` }
+          return { applied: false, summary: `Cannot read the pixel size of ${sourceName}.` }
         }
         total += raw.length
         if (total > 40 * 1024 * 1024) {
@@ -2485,6 +2608,7 @@ export async function apply(ctx, config) {
       const live = (document.scene?.elements ?? []).filter(element => element.isDeleted !== true)
       const planned = planImagePlacements(live, files, sizes, entries, {
         layout: args.layout,
+        texts: args.texts,
         anchor: args.anchor,
         targetId: args.targetId,
         targetIds: args.targetIds,
@@ -2504,13 +2628,16 @@ export async function apply(ctx, config) {
         frames: planned.frames,
         removeIds: planned.removeIds,
       }, config.applyTimeoutMs, session)
-      const layoutLabel = args.layout === 'frames'
-        ? `${planned.frames.length} Layer Frames`
-        : args.layout === 'stack'
-          ? 'stacked layers'
-          : args.layout === 'grid'
-            ? `${Math.min(6, Math.max(1, Math.round(args.columns ?? 3)))}-column grid`
-            : 'row'
+      const textCount = Array.isArray(args.texts) ? args.texts.filter(t => t && typeof t.text === 'string' && t.text.trim() !== '').length : 0
+      const layoutLabel = args.layout === 'layered_frame'
+        ? `a hybrid Layer Frame (${files.length} image${files.length === 1 ? '' : 's'} + ${textCount} editable text layer${textCount === 1 ? '' : 's'})`
+        : args.layout === 'frames'
+          ? `${planned.frames.length} Layer Frames`
+          : args.layout === 'stack'
+            ? 'stacked layers'
+            : args.layout === 'grid'
+              ? `${Math.min(6, Math.max(1, Math.round(args.columns ?? 3)))}-column grid`
+              : 'row'
       return describeOutcome(outcome, canvas, {
         done: `Placed ${files.length} image${files.length === 1 ? '' : 's'} on canvas "${canvas}" as ${layoutLabel}.`,
         failed: 'The open Excalidraw panel refused the operation',
@@ -2902,7 +3029,7 @@ export async function apply(ctx, config) {
           }]
           : (requestedMode === 'svg_layering'
             ? [{
-              prompt: 'Convert this design into a clean structured layered SVG with editable text layers.',
+              prompt: '',
               label: args.label,
               role: 'svg_layering',
             }]
@@ -3051,16 +3178,26 @@ export async function apply(ctx, config) {
     if (svgLayeringMode) {
       const svgPrompt = typeof args.prompt === 'string' && args.prompt.trim() !== ''
         ? args.prompt.trim()
-        : (preparedItems[0]?.prompt ?? '')
+        : (typeof preparedItems[0]?.prompt === 'string' ? preparedItems[0].prompt.trim() : '')
       if (svgPrompt === '' && references.length === 0) {
         return { applied: false, status: 400, summary: 'Layered SVG requires a prompt or a reference image.', placed: [], failed: [] }
+      }
+      // Preserve exact reference aspect ratio when converting an existing image so the model never squashes to 1:1.
+      let effectiveAspectRatio = typeof args.aspectRatio === 'string' && args.aspectRatio.trim() !== ''
+        ? args.aspectRatio.trim()
+        : undefined
+      if (!effectiveAspectRatio && references.length > 0) {
+        const refMime = references[0].mimeType || sniffImage(references[0].bytes)
+        const refDims = refMime ? imageSize(references[0].bytes, refMime) : undefined
+        if (refDims) effectiveAspectRatio = inferGeminiAspectRatio(refDims.width, refDims.height)
       }
       const generated = await generateLayeredSvg({
         backend,
         prompt: svgPrompt,
         references,
-        aspectRatio: args.aspectRatio,
+        aspectRatio: effectiveAspectRatio,
         imageSize: args.imageSize || '2K',
+        thinkingLevel: args.thinkingLevel,
         timeoutMs: config.exportTimeoutMs,
         signal,
       })
@@ -3151,7 +3288,7 @@ export async function apply(ctx, config) {
 
       const frameName = typeof args.label === 'string' && args.label.trim() !== ''
         ? args.label.trim()
-        : (svgPrompt ? svgPrompt.slice(0, 28) : 'Layered SVG')
+        : (svgPrompt !== '' ? svgPrompt.slice(0, 28) : 'Editable Layers (SVG)')
       const svgPlan = buildLayeredSvgPlacements({
         parsed: parsedSvg,
         origin,

@@ -118,6 +118,39 @@ Six modes exist, and picking the wrong one is the single most common way this ta
 - Lists of `"不要包含 A、B、C"` — the docs recommend semantic *positive* descriptions ("a clean plate with the foreground removed") over negative ones.
 - Beauty words (`自然写实`, `透亮质感`, `浅景深对比`) — they invite a redraw rather than a cutout.
 
+### 4. 3D Spatial Editable Posters (`banana3-3d-poster` text-behind-subject recipe on Canvas)
+
+Direct one-shot `svg_layering` works well for graphic/illustrated posters, **but on real photographs with 3D text-behind-subject occlusion** (e.g., a Golden Gate Bridge tower, portrait, or product standing in front of big display text), one-shot image-to-SVG often bakes text pixels into the foreground layer. For **commercial-grade, zero-drift, real-time-draggable 3D editable posters** directly inside ONE Excalidraw Layer Frame, follow this verified 3-step recipe adapted from `banana3-3d-poster`:
+
+1. **Inspect & plan 5-dimension commercial typography**:
+   - **Copy Content**: preserve the original poster's exact Chinese/English copy (when decomposing an existing poster) OR write restrained selling-point bilingual Chinese-English copy (when designing from a raw photo/product shot).
+   - **Font Slot Pairing**: pick 2–3 complementary Excalidraw slots (`7` Bold Display / Smiley Sans CJK for hero headlines, `9` Editorial Serif / Source Han Serif CJK for luxury titles, `6` Clean Sans for subtitles, `3` Mono for specs).
+   - **Readability-First Layout**: position the headline cleanly behind the subject (20%–35% gentle overlap or skyline headroom) so letters remain instantly legible at a glance.
+   - **Palette Harmony**: sample text hex colors from the image's natural highlights (champagne gold, warm ivory, frost white, obsidian).
+   - **Explicit Z-Layer Sandwich**: assign numeric `z` values so text sits **between** the background plate and the foreground occluding subject (`L1 z=10` → `Back Headline z=20` → `L3 Foreground RGBA z=30` → optional `Front Spec/CTA z=40`).
+2. **Generate pixel-locked raster plates (ZERO text baked into images!)**:
+   - **L1 (Opaque Clean Background Plate)**: call `excalidraw_generate_image` with `mode: "single"`, `reference: { elementId }`, `transparent: false`, matching source `aspectRatio`, asking for the exact same photograph with ALL text cleanly removed and inpainted.
+   - **L3 (Foreground Occluding Subject)**: call `excalidraw_generate_image` with `mode: "segment"`, `reference: { elementId }`, matching source `aspectRatio`, describing **ONLY** the occluding foreground subject (e.g. `"ONLY the red Golden Gate Bridge tower and suspension cables, with ALL sky, water, and text completely removed"`) so it lands at its **exact original pixel coordinates and scale** with 100% transparent RGBA alpha and zero baked text.
+3. **Assemble ONE hybrid Layer Frame with `excalidraw_add_images(layout: "layered_frame")`**:
+   ```jsonc
+   {
+     "name": "my-canvas",
+     "layout": "layered_frame",
+     "compositeLabel": "金门大桥 · 3D 可编辑海报",
+     "anchor": "beside",
+     "targetId": "image-orig",
+     "images": [
+       { "elementId": "image-l1-plate", "z": 10, "provenance": { "layerId": "L1", "role": "background", "z": 10 } },
+       { "elementId": "image-l3-bridge", "z": 30, "provenance": { "layerId": "L3", "role": "foreground", "z": 30 } }
+     ],
+     "texts": [
+       { "layerId": "L2-Title", "text": "金门大桥", "z": 20, "xRatio": 0.5, "yRatio": 0.08, "fontSize": 88, "fontFamily": 7, "textAlign": "center", "color": "#f5e6cc" },
+       { "layerId": "L2-Sub", "text": "GOLDEN GATE BRIDGE", "z": 21, "xRatio": 0.68, "yRatio": 0.25, "fontSize": 18, "fontFamily": 6, "textAlign": "center", "color": "#e8dcc8" }
+     ]
+   }
+   ```
+   The user can now **double-click and drag `"金门大桥"` in real time behind the red bridge tower** and toggle/reorder every layer inside the Frame Layers panel!
+
 ---
 
 ## Structured Diagramming with Excalidraw

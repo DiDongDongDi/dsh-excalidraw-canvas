@@ -173,3 +173,107 @@ test('excalidraw_generate_image mode="svg_layering" builds editable hybrid Layer
   assert.ok(previewImg, 'flattened preview PNG must be placed beside the Layer Frame when includePreview=true')
   assert.ok(previewImg.x > previewFrame.x + previewFrame.width)
 })
+
+test('image-to-SVG auto-infers 4:3 aspectRatio + HIGH thinkingConfig, and excalidraw_add_images layout="layered_frame" sandwiches editable text behind foreground RGBA', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dxc-3dposter-ws-'))
+  const dshHome = await mkdtemp(join(tmpdir(), 'dxc-3dposter-home-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    await rm(workspace, { recursive: true, force: true })
+    await rm(dshHome, { recursive: true, force: true })
+  })
+
+  // Create a 400x300 (4:3) PNG buffer for reference aspect-ratio inference.
+  const rectPng = Buffer.from(SAMPLE_PNG)
+  rectPng.writeUInt32BE(400, 16)
+  rectPng.writeUInt32BE(300, 20)
+
+  const stub = await startStub((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [
+            { inlineData: { mimeType: 'image/svg+xml', data: Buffer.from(SAMPLE_SVG, 'utf8').toString('base64') } },
+          ],
+        },
+      }],
+    }))
+  })
+  t.after(() => stub.close())
+
+  const { tools, routes } = await bootHarness(workspace)
+  await postRoute(routes, '/plugins/dsh-excalidraw-canvas/api/image-config', {
+    provider: 'gemini',
+    baseUrl: stub.baseUrl,
+    model: DECOMPOSE_MODEL,
+    apiKey: 'svg-key',
+  })
+
+  // Seed two images on the canvas (L1 background plate & L3 foreground bridge cutout).
+  await postRoute(routes, '/plugins/dsh-excalidraw-canvas/api/save', {
+    name: 'golden-gate',
+    baseRev: '0:0',
+    scene: {
+      type: 'excalidraw',
+      version: 2,
+      elements: [
+        { id: 'img-bg', type: 'image', fileId: 'f-bg', x: 0, y: 0, width: 400, height: 300, isDeleted: false },
+        { id: 'img-fg', type: 'image', fileId: 'f-fg', x: 440, y: 0, width: 400, height: 300, isDeleted: false },
+      ],
+      files: {
+        'f-bg': { id: 'f-bg', mimeType: 'image/png', dataURL: `data:image/png;base64,${rectPng.toString('base64')}` },
+        'f-fg': { id: 'f-fg', mimeType: 'image/png', dataURL: `data:image/png;base64,${rectPng.toString('base64')}` },
+      },
+    },
+  })
+
+  // 1. Direct image-to-SVG conversion without explicit prompt or aspectRatio:
+  // must infer 4:3, pass thinkingLevel HIGH, and use clean frame title.
+  const conv = await postRoute(routes, '/plugins/dsh-excalidraw-canvas/api/generate', {
+    name: 'golden-gate',
+    mode: 'svg_layering',
+    reference: { elementId: 'img-bg' },
+  })
+  assert.equal(conv.status, 200, conv.body.summary)
+  assert.equal(stub.requests[0].body.generationConfig.imageConfig.aspectRatio, '4:3')
+  assert.equal(stub.requests[0].body.generationConfig.thinkingConfig.thinkingLevel, 'HIGH')
+  const afterConv = JSON.parse(await readFile(join(workspace, 'excalidraw', 'golden-gate.excalidraw'), 'utf8'))
+  const svgFrame = afterConv.elements.find(el => el.type === 'frame' && !el.isDeleted)
+  assert.equal(svgFrame.name, 'Editable Layers (SVG)')
+
+  // 2. Hybrid 3D poster composition via excalidraw_add_images(layout="layered_frame"):
+  // L1 background (z=10) -> editable text "金门大桥" (z=20) -> L3 foreground bridge (z=30) inside ONE Layer Frame!
+  const addImages = tools.get('excalidraw_add_images')
+  const composed = await addImages.execute({
+    name: 'golden-gate',
+    layout: 'layered_frame',
+    compositeLabel: '金门大桥 · 3D 可编辑海报',
+    anchor: 'right',
+    images: [
+      { elementId: 'img-bg', z: 10, provenance: { layerId: 'L1', role: 'background', z: 10 } },
+      { elementId: 'img-fg', z: 30, provenance: { layerId: 'L3', role: 'foreground', z: 30 } },
+    ],
+    texts: [
+      { layerId: 'L2-Title', text: '金门大桥', z: 20, xRatio: 0.5, yRatio: 0.1, fontSize: 88, fontFamily: 7, textAlign: 'center', color: '#f5e6cc' },
+    ],
+  }, {})
+  assert.equal(composed.applied, true, composed.summary)
+
+  const finalDoc = JSON.parse(await readFile(join(workspace, 'excalidraw', 'golden-gate.excalidraw'), 'utf8'))
+  const posterFrame = finalDoc.elements.find(el => el.type === 'frame' && el.name === '金门大桥 · 3D 可编辑海报')
+  assert.ok(posterFrame, '3D layered poster frame must exist')
+  const posterChildren = finalDoc.elements.filter(el => el.frameId === posterFrame.id && !el.isDeleted)
+  assert.equal(posterChildren.length, 3)
+  // Exact back-to-front z-order: [L1 background image, L2 editable text, L3 foreground image]
+  assert.equal(posterChildren[0].type, 'image')
+  assert.equal(posterChildren[0].customData?.dshImage?.layerId, 'L1')
+  assert.equal(posterChildren[1].type, 'text')
+  assert.equal(posterChildren[1].text, '金门大桥')
+  assert.equal(posterChildren[1].fontFamily, 7)
+  assert.equal(posterChildren[2].type, 'image')
+  assert.equal(posterChildren[2].customData?.dshImage?.layerId, 'L3')
+})

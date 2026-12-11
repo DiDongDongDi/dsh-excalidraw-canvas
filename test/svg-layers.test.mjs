@@ -124,3 +124,43 @@ test('imageSkeletonPlan supports mixed image + editable text layers inside a Lay
   assert.equal(imageSkeletons[1].fontFamily, 7)
   assert.equal(imageSkeletons[1].roughness, 0)
 })
+
+import { buildLayeredSvgPrompt, inferGeminiAspectRatio } from '../src/host/image-generator.js'
+
+test('inferGeminiAspectRatio maps reference dimensions to nearest official Gemini aspect ratio', () => {
+  assert.equal(inferGeminiAspectRatio(1200, 900), '4:3')
+  assert.equal(inferGeminiAspectRatio(800, 1000), '4:5')
+  assert.equal(inferGeminiAspectRatio(1920, 1080), '16:9')
+  assert.equal(inferGeminiAspectRatio(1024, 1024), '1:1')
+})
+
+test('buildLayeredSvgPrompt enforces exact framing, live editable <text>, and foreground RGBA sandwich on reference conversion', () => {
+  const prompt = buildLayeredSvgPrompt({ hasReference: true, aspectRatio: '4:3' })
+  assert.match(prompt, /4:3/)
+  assert.match(prompt, /STRICTLY NEVER rasterize or bake any text pixels/i)
+  assert.match(prompt, /foreground-subject/)
+  assert.match(prompt, /AFTER the occluded `<text>`/)
+})
+
+test('parseSvgToLayers splits multi-style <tspan> children (headline + small subtitle) into separate editable text layers', () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900">
+    <image id="background-plate" x="0" y="0" width="1200" height="900" href="data:image/png;base64,${SAMPLE_PNG_B64}" />
+    <text id="bridge-title" x="600" y="180" text-anchor="middle" font-family="Noto Serif SC, serif">
+      <tspan x="600" y="180" font-size="112" font-weight="bold" fill="#f5e6cc">金门大桥</tspan>
+      <tspan x="740" y="230" font-size="24" font-weight="400" fill="#e8dcc8">GOLDEN GATE BRIDGE</tspan>
+    </text>
+    <image id="foreground-subject" x="0" y="0" width="1200" height="900" href="data:image/png;base64,${SAMPLE_PNG_B64}" />
+  </svg>`
+
+  const parsed = parseSvgToLayers(svg)
+  assert.equal(parsed.layers.length, 4)
+  assert.equal(parsed.layers[0].kind, 'raster')
+  assert.equal(parsed.layers[1].kind, 'text')
+  assert.equal(parsed.layers[1].text, '金门大桥')
+  assert.equal(parsed.layers[1].fontSize, 112)
+  assert.equal(parsed.layers[2].kind, 'text')
+  assert.equal(parsed.layers[2].text, 'GOLDEN GATE BRIDGE')
+  assert.equal(parsed.layers[2].fontSize, 24)
+  assert.equal(parsed.layers[3].kind, 'raster')
+  assert.equal(parsed.layers[3].label, 'foreground-subject')
+})

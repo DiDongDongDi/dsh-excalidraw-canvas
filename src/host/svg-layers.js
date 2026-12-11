@@ -445,6 +445,77 @@ function extractTextRuns(textNode) {
   }
 }
 
+/**
+ * Split a `<text>` element into one or more logical text entries:
+ * - Uniformly styled multi-line `<tspan>` blocks stay combined as a single
+ *   multi-line Excalidraw text element.
+ * - Distinctly styled `<tspan>` children (e.g. a bold Chinese headline + small
+ *   English subtitle with different `font-size`, `fill`, or explicit `y`) split
+ *   into separate editable Excalidraw text elements so each keeps its exact
+ *   size, color, and position!
+ */
+function extractTextEntries(textNode, textState, viewBox) {
+  const tspans = (textNode.children ?? []).filter(c => c.kind === 'element' && c.tag === 'tspan')
+  const hasDirectText = (textNode.children ?? []).some(c => c.kind === 'text' && decodeEntities(c.text).trim() !== '')
+  if (tspans.length >= 2 && !hasDirectText) {
+    const spanStates = tspans.map(sp => ({
+      node: sp,
+      state: mergeState(textState, sp),
+      text: extractTextRuns(sp).text,
+      hasExplicitY: sp.attrs?.y !== undefined && sp.attrs.y !== '',
+    })).filter(entry => entry.text !== '')
+
+    if (spanStates.length >= 2) {
+      const first = spanStates[0]
+      const hasStyleOrPosSplit = spanStates.some((entry, idx) => (
+        idx > 0 && (
+          Math.abs(entry.state.fontSize - first.state.fontSize) > 1
+          || normalizeTextColor(entry.state.fill) !== normalizeTextColor(first.state.fill)
+          || entry.state.fontWeight !== first.state.fontWeight
+          || entry.hasExplicitY
+        )
+      ))
+      if (hasStyleOrPosSplit) {
+        const baseX = parseSvgNumber(textNode.attrs?.x, viewBox.x)
+        const baseY = parseSvgNumber(textNode.attrs?.y, viewBox.y + textState.fontSize)
+        let cursorY = baseY
+        return spanStates.map((entry, idx) => {
+          const spAttrs = entry.node.attrs ?? {}
+          const sx = parseSvgNumber(spAttrs.x, baseX)
+          let sy
+          if (spAttrs.y !== undefined && spAttrs.y !== '') {
+            sy = parseSvgNumber(spAttrs.y, cursorY)
+          } else {
+            const dy = parseSvgNumber(spAttrs.dy, idx === 0 ? 0 : entry.state.fontSize * 1.25)
+            sy = cursorY + dy
+          }
+          cursorY = sy
+          return {
+            id: spAttrs.id || (textNode.attrs?.id ? `${textNode.attrs.id}-${idx + 1}` : ''),
+            text: entry.text,
+            rawX: sx,
+            rawY: sy,
+            state: entry.state,
+          }
+        })
+      }
+    }
+  }
+
+  const extracted = extractTextRuns(textNode)
+  if (extracted.text === '') return []
+  const mergedState = extracted.firstTspanAttrs
+    ? mergeState(textState, { attrs: extracted.firstTspanAttrs })
+    : textState
+  return [{
+    id: textNode.attrs?.id || '',
+    text: extracted.text,
+    rawX: parseSvgNumber(textNode.attrs?.x, parseSvgNumber(extracted.firstTspanAttrs?.x, viewBox.x)),
+    rawY: parseSvgNumber(textNode.attrs?.y, parseSvgNumber(extracted.firstTspanAttrs?.y, viewBox.y + mergedState.fontSize)),
+    state: mergedState,
+  }]
+}
+
 /** Normalize SVG fill color to a valid hex/CSS color for Excalidraw text `strokeColor`. */
 function normalizeTextColor(fill) {
   const raw = String(fill ?? '').trim()
@@ -558,60 +629,57 @@ export function parseSvgToLayers(svgSource) {
       }
 
       if (child.tag === 'text') {
-        const extracted = extractTextRuns(child)
-        if (extracted.text === '') continue
+        const baseTextState = mergeState(parentState, child)
+        const entries = extractTextEntries(child, baseTextState, viewBox)
+        if (entries.length === 0) continue
         flushVectorSlice()
-        // Merge <text> state, then apply any styling specified on the first <tspan> when omitted on <text>.
-        let state = mergeState(parentState, child)
-        if (extracted.firstTspanAttrs) {
-          state = mergeState(state, { attrs: extracted.firstTspanAttrs })
+        for (const entry of entries) {
+          const state = entry.state
+          const anchorPt = applyMatrix(state.matrix, entry.rawX, entry.rawY)
+          const scaleY = Math.hypot(state.matrix[2], state.matrix[3]) || 1
+          const fontSize = Math.max(8, round2(state.fontSize * scaleY))
+          const angle = Math.atan2(state.matrix[1], state.matrix[0])
+          const box = estimateTextBox(entry.text, fontSize)
+
+          let textAlign = 'left'
+          let x = anchorPt.x
+          if (state.textAnchor === 'middle') {
+            textAlign = 'center'
+            x = anchorPt.x - box.width / 2
+          } else if (state.textAnchor === 'end') {
+            textAlign = 'right'
+            x = anchorPt.x - box.width
+          }
+
+          // Compensate SVG text baseline (`y` is baseline by default) to Excalidraw top-left box.
+          let baselineRatio = 0.88
+          if (state.dominantBaseline === 'middle' || state.dominantBaseline === 'central') baselineRatio = 0.5
+          else if (state.dominantBaseline === 'hanging' || state.dominantBaseline === 'text-before-edge') baselineRatio = 0.05
+          const y = anchorPt.y - fontSize * baselineRatio
+
+          layers.push({
+            kind: 'text',
+            label: entry.id || entry.text.split('\n')[0].slice(0, 28),
+            text: entry.text,
+            x: round2(x),
+            y: round2(y),
+            anchorX: round2(anchorPt.x),
+            width: box.width,
+            height: box.height,
+            fontSize,
+            fontFamily: mapSvgFontFamily(state.fontFamily, state.fontWeight),
+            textAlign,
+            strokeColor: normalizeTextColor(state.fill),
+            opacity: Math.round(state.opacity * 100),
+            angle: Math.abs(angle) > 0.001 ? round4(angle) : 0,
+            svgMeta: {
+              originalFontFamily: state.fontFamily || null,
+              originalFontWeight: state.fontWeight || null,
+              textAnchor: state.textAnchor,
+              dominantBaseline: state.dominantBaseline,
+            },
+          })
         }
-        const rawX = parseSvgNumber(attrs.x, parseSvgNumber(extracted.firstTspanAttrs?.x, viewBox.x))
-        const rawY = parseSvgNumber(attrs.y, parseSvgNumber(extracted.firstTspanAttrs?.y, viewBox.y + state.fontSize))
-        const anchorPt = applyMatrix(state.matrix, rawX, rawY)
-        const scaleY = Math.hypot(state.matrix[2], state.matrix[3]) || 1
-        const fontSize = Math.max(8, round2(state.fontSize * scaleY))
-        const angle = Math.atan2(state.matrix[1], state.matrix[0])
-        const box = estimateTextBox(extracted.text, fontSize)
-
-        let textAlign = 'left'
-        let x = anchorPt.x
-        if (state.textAnchor === 'middle') {
-          textAlign = 'center'
-          x = anchorPt.x - box.width / 2
-        } else if (state.textAnchor === 'end') {
-          textAlign = 'right'
-          x = anchorPt.x - box.width
-        }
-
-        // Compensate SVG text baseline (`y` is baseline by default) to Excalidraw top-left box.
-        let baselineRatio = 0.88
-        if (state.dominantBaseline === 'middle' || state.dominantBaseline === 'central') baselineRatio = 0.5
-        else if (state.dominantBaseline === 'hanging' || state.dominantBaseline === 'text-before-edge') baselineRatio = 0.05
-        const y = anchorPt.y - fontSize * baselineRatio
-
-        layers.push({
-          kind: 'text',
-          label: attrs.id || extracted.text.split('\n')[0].slice(0, 28),
-          text: extracted.text,
-          x: round2(x),
-          y: round2(y),
-          anchorX: round2(anchorPt.x),
-          width: box.width,
-          height: box.height,
-          fontSize,
-          fontFamily: mapSvgFontFamily(state.fontFamily, state.fontWeight),
-          textAlign,
-          strokeColor: normalizeTextColor(state.fill),
-          opacity: Math.round(state.opacity * 100),
-          angle: Math.abs(angle) > 0.001 ? round4(angle) : 0,
-          svgMeta: {
-            originalFontFamily: state.fontFamily || null,
-            originalFontWeight: state.fontWeight || null,
-            textAnchor: state.textAnchor,
-            dominantBaseline: state.dominantBaseline,
-          },
-        })
         continue
       }
 
