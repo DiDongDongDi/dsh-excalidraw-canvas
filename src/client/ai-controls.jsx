@@ -465,10 +465,14 @@ export function ImageSettingsModal(props) {
   )
 }
 
+const HIDDEN_BAR = { visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null }
+const MOTION_SETTLE_MS = 150
+const POLL_INTERVAL_MS = 60
+
 /** Floating capsule toolbar rendered above active Excalidraw selections. */
 export function SelectionFloatingBar(props) {
   const { apiRef, t, onRedrawSelection, onSplitLayers, onOpenCustomLayers, onSendSelection } = props
-  const [bar, setBar] = useState({ visible: false, x: 0, y: 0, placement: 'above', selectedIds: [], singleImageId: null })
+  const [bar, setBar] = useState(HIDDEN_BAR)
   const [activeDrawer, setActiveDrawer] = useState(null) // null | 'redraw' | 'split'
   const [redrawPrompt, setRedrawPrompt] = useState('')
   const [anchorMode, setAnchorMode] = useState('beside')
@@ -479,19 +483,72 @@ export function SelectionFloatingBar(props) {
     let frame = 0
     let disposed = false
     let last = 0
+    let pointerDown = false
+    let settleUntil = 0
+    let lastIdsKey = ''
+    let lastCoordsKey = ''
+
+    const commit = (next) => {
+      const sig = next.visible
+        ? `1:${next.x}:${next.y}:${next.placement}:${next.singleImageId}:${next.selectedIds.join(',')}`
+        : '0'
+      if (sig === prevSigRef.current) return
+      prevSigRef.current = sig
+      setBar(next)
+      if (!next.visible) setActiveDrawer(null)
+    }
+
+    const onPointerDown = (event) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.dxc-selection-bar') !== null) return
+      pointerDown = true
+      commit(HIDDEN_BAR)
+    }
+    const onPointerUp = () => {
+      if (!pointerDown) return
+      pointerDown = false
+      // Allow immediate evaluation on the next animation frame so a plain click
+      // shows the bar right away while a drag that just ended also settles fast.
+      last = 0
+    }
+
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('pointercancel', onPointerUp, true)
 
     const poll = (now) => {
       if (disposed) return
-      if (now - last >= 120) {
+      if (now - last >= POLL_INTERVAL_MS) {
         last = now
         const api = apiRef.current
         if (api !== null) {
-          const next = computeSelectionToolbarState(api.getSceneElements(), api.getAppState())
-          const sig = `${next.visible}:${next.x}:${next.y}:${next.placement}:${next.singleImageId}:${next.selectedIds.join(',')}`
-          if (sig !== prevSigRef.current) {
-            prevSigRef.current = sig
-            setBar(next)
-            if (!next.visible) setActiveDrawer(null)
+          if (pointerDown) {
+            commit(HIDDEN_BAR)
+          } else {
+            const next = computeSelectionToolbarState(api.getSceneElements(), api.getAppState())
+            if (!next.visible) {
+              lastIdsKey = ''
+              lastCoordsKey = ''
+              settleUntil = 0
+              commit(HIDDEN_BAR)
+            } else {
+              const idsKey = next.selectedIds.join(',')
+              const coordsKey = `${next.x}:${next.y}:${next.placement}`
+              if (idsKey !== lastIdsKey) {
+                // Fresh selection after pointer release: show immediately.
+                lastIdsKey = idsKey
+                lastCoordsKey = coordsKey
+                settleUntil = 0
+                commit(next)
+              } else if (coordsKey !== lastCoordsKey) {
+                // Same selection moved (drag / pan / zoom / arrow nudge): hide until motion settles.
+                lastCoordsKey = coordsKey
+                settleUntil = now + MOTION_SETTLE_MS
+                commit(HIDDEN_BAR)
+              } else if (now >= settleUntil) {
+                commit(next)
+              }
+            }
           }
         }
       }
@@ -501,6 +558,9 @@ export function SelectionFloatingBar(props) {
     return () => {
       disposed = true
       window.cancelAnimationFrame(frame)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('pointercancel', onPointerUp, true)
     }
   }, [apiRef])
 

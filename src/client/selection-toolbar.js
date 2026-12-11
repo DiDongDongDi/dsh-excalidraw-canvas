@@ -25,11 +25,17 @@ export function computeSelectionToolbarState(elements, appState) {
   if (!Array.isArray(elements) || !appState || typeof appState !== 'object') return hidden
   if (appState.viewModeEnabled === true) return hidden
   if (
-    appState.draggingElement
+    appState.selectedElementsAreBeingDragged === true
+    || appState.isResizing === true
+    || appState.isRotating === true
+    || appState.newElement
+    || appState.draggingElement
     || appState.resizingElement
     || appState.selectionElement
     || appState.editingElement
+    || appState.editingTextElement
     || appState.editingLinearElement
+    || appState.multiElement
   ) {
     return hidden
   }

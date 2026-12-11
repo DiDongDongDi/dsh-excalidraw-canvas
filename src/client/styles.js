@@ -425,6 +425,10 @@ export const PANEL_CSS = `
   max-width: 100%;
   box-sizing: border-box;
 }
+@keyframes dxc-selection-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .dxc-selection-bar {
   position: absolute;
   z-index: 16;
@@ -434,6 +438,7 @@ export const PANEL_CSS = `
   align-items: center;
   gap: 6px;
   pointer-events: auto;
+  animation: dxc-selection-fade 110ms ease-out;
 }
 .dxc-selection-bar--below {
   transform: translate(-50%, 0);

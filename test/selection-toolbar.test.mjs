@@ -59,9 +59,14 @@ test('hides toolbar when empty, in viewMode, or during drag/resize/marquee/text-
   assert.equal(computeSelectionToolbarState(elements, baseAppState()).visible, false)
   assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, viewModeEnabled: true })).visible, false)
   assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, draggingElement: elements[0] })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, selectedElementsAreBeingDragged: true })).visible, false)
   assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, resizingElement: elements[0] })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, isResizing: true })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, isRotating: true })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, newElement: elements[1] })).visible, false)
   assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, selectionElement: {} })).visible, false)
   assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, editingElement: elements[1] })).visible, false)
+  assert.equal(computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true }, editingTextElement: elements[1] })).visible, false)
 
   // Multi-selection disables singleImageId so "Split Layers" only shows for a single image.
   const multi = computeSelectionToolbarState(elements, baseAppState({ selectedElementIds: { a: true, b: true } }))
