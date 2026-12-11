@@ -5676,11 +5676,36 @@ export function rerouteArrows(elements) {
 
 /**
  * Build live Excalidraw image elements (and optional parent Layer Frames).
+ *
+ * Excalidraw's `Scene.insertElement` inserts any newly drawn element belonging
+ * to a frame at `getElementIndex(frameId)` (immediately BEFORE the frame), so
+ * a frame's children MUST precede the frame in array order (`[...children, frame]`).
+ * Placing a frame before its images causes subsequent brush strokes or
+ * annotations inside that frame to land behind the image.
+ *
  * @param placements - `{ id, fileId, x, y, width, height, frameId?, customData? }`.
  * @param frames - optional `{ id, name, x, y, width, height }`.
- * @returns live elements (frames first, then images in z-order).
+ * @returns live elements (each frame's children in z-order, followed by the frame).
  */
 export function imageElements(placements, frames = []) {
   const { frameSkeletons, imageSkeletons } = imageSkeletonPlan(placements, frames)
-  return materialize([...frameSkeletons, ...imageSkeletons])
+  if (frameSkeletons.length === 0) return materialize(imageSkeletons)
+
+  const byId = new Map(imageSkeletons.map(img => [img.id, img]))
+  const emitted = new Set()
+  const ordered = []
+  for (const frame of frameSkeletons) {
+    for (const childId of frame.children ?? []) {
+      const child = byId.get(childId)
+      if (child && !emitted.has(child.id)) {
+        ordered.push(child)
+        emitted.add(child.id)
+      }
+    }
+    ordered.push(frame)
+  }
+  for (const img of imageSkeletons) {
+    if (!emitted.has(img.id)) ordered.push(img)
+  }
+  return materialize(ordered)
 }

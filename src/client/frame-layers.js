@@ -171,6 +171,66 @@ export function resolveActiveFrame(elements, appState) {
 }
 
 /**
+ * Ensure every live Frame sits AFTER all of its own children in `elements`,
+ * matching Excalidraw's `Scene.insertElement` invariant (`insertAt(indexOf(frameId))`).
+ *
+ * Returns the original array reference untouched if every frame is already
+ * correctly ordered (zero allocations on healthy scenes). Preserves the exact
+ * relative paint order of all children and keeps `index` keys monotonic.
+ *
+ * @param elements - scene elements array.
+ * @returns normalized elements array (or `elements` unchanged).
+ */
+export function normalizeFrameChildrenOrder(elements) {
+  if (!Array.isArray(elements) || elements.length < 2) return elements
+
+  // Quick check: does any live frame sit BEFORE its last live child?
+  const framePos = new Map()
+  const lastChildPos = new Map()
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i]
+    if (!el || el.isDeleted === true) continue
+    if (el.type === 'frame') framePos.set(el.id, i)
+    else if (typeof el.frameId === 'string' && el.frameId !== '') lastChildPos.set(el.frameId, i)
+  }
+  let needsFix = false
+  for (const [fid, fIdx] of framePos) {
+    const cIdx = lastChildPos.get(fid)
+    if (cIdx !== undefined && fIdx < cIdx) {
+      needsFix = true
+      break
+    }
+  }
+  if (!needsFix) return elements
+
+  const originalIndices = elements.map(el => el?.index)
+  const working = [...elements]
+  // Move each out-of-order frame immediately after its last child.
+  for (const fid of framePos.keys()) {
+    const fIdx = working.findIndex(el => el && el.isDeleted !== true && el.type === 'frame' && el.id === fid)
+    if (fIdx === -1) continue
+    let maxChildIdx = -1
+    for (let i = 0; i < working.length; i += 1) {
+      const el = working[i]
+      if (el && el.isDeleted !== true && el.frameId === fid) maxChildIdx = i
+    }
+    if (maxChildIdx > fIdx) {
+      const [frameEl] = working.splice(fIdx, 1)
+      // After splicing fIdx out, maxChildIdx shifted left by 1, so insert at maxChildIdx.
+      working.splice(maxChildIdx, 0, frameEl)
+    }
+  }
+
+  return working.map((el, slot) => {
+    if (!el) return el
+    const slotIndex = originalIndices[slot]
+    const moved = elements[slot]?.id !== el.id
+    if (!moved) return el
+    return bumpElement(el, slotIndex !== undefined ? { index: slotIndex } : {})
+  })
+}
+
+/**
  * Reorder one layer inside `frameId` to `targetVisualIndex` (0 = frontmost/top
  * of the visual layer list). Preserves every element outside the frame in place,
  * keeps bound text elements immediately attached to their containers, and keeps
@@ -248,7 +308,7 @@ export function reorderFrameLayer(elements, frameId, draggedId, targetVisualInde
       ? bumpElement(item, slotIndex !== undefined ? { index: slotIndex } : {})
       : item
   }
-  return nextElements
+  return normalizeFrameChildrenOrder(nextElements)
 }
 
 /**

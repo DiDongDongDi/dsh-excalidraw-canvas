@@ -34,6 +34,7 @@ import {
 } from './icons.jsx'
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
+import { normalizeFrameChildrenOrder } from './frame-layers.js'
 import { createClientWebpDerivative } from './image-compress.js'
 
 /**
@@ -893,7 +894,11 @@ function renderPanel(props) {
       const rawLoaded = payload.exists === true && payload.scene !== null
         ? payload.scene
         : { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [], files: {} }
-      const loaded = await hydrateSceneAssetUrls(rawLoaded)
+      const hydratedLoaded = await hydrateSceneAssetUrls(rawLoaded)
+      const normalizedEls = normalizeFrameChildrenOrder(hydratedLoaded.elements ?? [])
+      const loaded = normalizedEls === hydratedLoaded.elements
+        ? hydratedLoaded
+        : { ...hydratedLoaded, elements: normalizedEls }
       if (loadingRef.current !== key) return
       setScene(loaded)
       revRef.current = payload.rev

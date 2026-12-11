@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   isLayerHidden,
+  normalizeFrameChildrenOrder,
   reorderFrameLayer,
   resolveActiveFrame,
   toggleLayerLock,
   toggleLayerVisibility,
 } from '../src/client/frame-layers.js'
+import { imageElements as hostImageElements } from '../lib/host-diagram.js'
 
 function sampleScene() {
   return [
     { id: 'outside', type: 'rectangle', index: 'a0', version: 1, versionNonce: 10, isDeleted: false },
-    { id: 'frame-1', type: 'frame', name: '合图预览', index: 'a1', version: 1, versionNonce: 11, isDeleted: false },
     {
       id: 'layer-bg',
       type: 'image',
@@ -19,7 +20,7 @@ function sampleScene() {
       fileId: 'f-bg',
       opacity: 100,
       locked: false,
-      index: 'a2',
+      index: 'a1',
       version: 1,
       versionNonce: 12,
       isDeleted: false,
@@ -31,7 +32,7 @@ function sampleScene() {
       frameId: 'frame-1',
       opacity: 80,
       locked: false,
-      index: 'a3',
+      index: 'a2',
       version: 1,
       versionNonce: 13,
       isDeleted: false,
@@ -45,7 +46,7 @@ function sampleScene() {
       originalText: '标题卡片',
       opacity: 80,
       locked: false,
-      index: 'a4',
+      index: 'a3',
       version: 1,
       versionNonce: 14,
       isDeleted: false,
@@ -57,12 +58,13 @@ function sampleScene() {
       fileId: 'f-hero',
       opacity: 100,
       locked: false,
-      index: 'a5',
+      index: 'a4',
       version: 1,
       versionNonce: 15,
       isDeleted: false,
       customData: { dshImage: { layerId: 'L2', label: 'Hero' } },
     },
+    { id: 'frame-1', type: 'frame', name: '合图预览', index: 'a5', version: 1, versionNonce: 11, isDeleted: false },
   ]
 }
 
@@ -98,9 +100,9 @@ test('reorderFrameLayer moves layers cleanly in z-order, keeps bound text attach
   const activeAfter = resolveActiveFrame(movedTop, { selectedElementIds: { 'frame-1': true } })
   assert.deepEqual(activeAfter.layers.map(l => l.id), ['layer-bg', 'layer-hero', 'layer-box'])
 
-  // Outside element and Frame stay untouched at slots 0 and 1.
+  // Outside element stays at slot 0 and Frame stays after all of its children.
   assert.equal(movedTop[0].id, 'outside')
-  assert.equal(movedTop[1].id, 'frame-1')
+  assert.equal(movedTop[movedTop.length - 1].id, 'frame-1')
 
   // Bound text stays immediately after its container `layer-box`.
   const boxIdx = movedTop.findIndex(e => e.id === 'layer-box')
@@ -153,4 +155,40 @@ test('toggleLayerLock toggles locked state on element and bound text, and syncs 
   const unlockedWhileHidden = toggleLayerLock(hiddenWhileLocked, 'layer-box')
   const shownUnlocked = toggleLayerVisibility(unlockedWhileHidden, 'layer-box')
   assert.equal(shownUnlocked.find(e => e.id === 'layer-box').locked, false)
+})
+
+test('normalizeFrameChildrenOrder moves legacy frame-before-child scenes so new brush strokes land on top of images', () => {
+  const legacy = [
+    { id: 'frame-1', type: 'frame', name: 'L1', index: 'a0', version: 1, versionNonce: 1, isDeleted: false },
+    { id: 'img-bg', type: 'image', frameId: 'frame-1', index: 'a1', version: 1, versionNonce: 2, isDeleted: false },
+    { id: 'img-fg', type: 'image', frameId: 'frame-1', index: 'a2', version: 1, versionNonce: 3, isDeleted: false },
+  ]
+  const healed = normalizeFrameChildrenOrder(legacy)
+  assert.deepEqual(healed.map(e => e.id), ['img-bg', 'img-fg', 'frame-1'])
+  assert.deepEqual(healed.map(e => e.index), ['a0', 'a1', 'a2'])
+
+  // Simulate Excalidraw's Scene.insertElement(freedraw) inserting right before `frame-1`:
+  const frameIdx = healed.findIndex(e => e.id === 'frame-1')
+  const withBrush = [...healed]
+  withBrush.splice(frameIdx, 0, { id: 'stroke-1', type: 'freedraw', frameId: 'frame-1', isDeleted: false })
+  const active = resolveActiveFrame(withBrush, { selectedElementIds: { 'frame-1': true } })
+  // Brush stroke must appear at the VERY TOP (frontmost), above both images!
+  assert.deepEqual(active.layers.map(l => l.id), ['stroke-1', 'img-fg', 'img-bg'])
+
+  // Healthy scenes return the exact same array reference (zero-allocation no-op).
+  assert.equal(normalizeFrameChildrenOrder(healed), healed)
+})
+
+test('imageElements places each Layer Frame after its children to satisfy Excalidraw insertElement order', () => {
+  const built = hostImageElements(
+    [
+      { id: 'img-1', fileId: 'f1', x: 10, y: 10, width: 100, height: 100, frameId: 'fr-1' },
+      { id: 'img-2', fileId: 'f2', x: 10, y: 10, width: 100, height: 100, frameId: 'fr-1' },
+    ],
+    [{ id: 'fr-1', name: 'Composite', x: 0, y: 0, width: 120, height: 120 }],
+  )
+  const img1Idx = built.findIndex(e => e.id === 'img-1')
+  const img2Idx = built.findIndex(e => e.id === 'img-2')
+  const frameIdx = built.findIndex(e => e.id === 'fr-1')
+  assert.ok(img1Idx >= 0 && img2Idx > img1Idx && frameIdx > img2Idx, `expected [img-1, img-2, fr-1], got ${built.map(e => e.id)}`)
 })
