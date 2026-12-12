@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { DownloadIcon } from './icons.jsx'
 import { formatInspectorBytes, formatMimeTag, resolveSelectedImageInfo } from './image-inspector.js'
 
 const POLL_MS = 80
@@ -42,17 +43,21 @@ function findInspectorColumn(canvasRoot) {
   if (!menu) return null
   const column = menu.querySelector('.panelColumn')
   if (!column) return null
-  return { menu, column }
+  // Excalidraw uses 操作 for both zh-CN and ja-JP. Avoid matching the Layers button list.
+  const legend = Array.from(column.querySelectorAll('fieldset > legend'))
+    .find(node => /^(操作|Actions)$/i.test(node.textContent.trim()))
+  return { menu, column, actions: legend?.parentElement.querySelector('.buttonList') ?? null }
 }
 
 /**
  * Portal-hosted Image Inspector panel.
- * @param props - `{ apiRef, canvasRef, fileMetaRef, documentFileRef, t }`.
+ * @param props - `{ apiRef, canvasRef, fileMetaRef, documentFileRef, onDownload, t }`.
  */
 export function ImageInspectorPanel(props) {
-  const { apiRef, canvasRef, fileMetaRef, documentFileRef, t } = props
+  const { apiRef, canvasRef, fileMetaRef, documentFileRef, onDownload, t } = props
   const [info, setInfo] = useState(null)
   const [portalHost, setPortalHost] = useState(null)
+  const [actionsHost, setActionsHost] = useState(null)
   const [copied, setCopied] = useState(false)
   const sigRef = useRef('')
   const hostRef = useRef({ menu: null, column: null, host: null })
@@ -70,6 +75,7 @@ export function ImageInspectorPanel(props) {
     }
     hostRef.current = { menu: null, column: null, host: null }
     setPortalHost(null)
+    setActionsHost(null)
   }, [])
 
   const syncNow = useCallback(() => {
@@ -135,7 +141,8 @@ export function ImageInspectorPanel(props) {
       return
     }
 
-    const { menu, column } = found
+    const { menu, column, actions } = found
+    if (hostRef.current.actions !== actions) setActionsHost(actions)
     if (hostRef.current.column !== column || !hostRef.current.host || !column.contains(hostRef.current.host)) {
       if (hostRef.current.menu && hostRef.current.menu !== menu) {
         hostRef.current.menu.removeAttribute('data-dxc-image-info-menu')
@@ -153,6 +160,7 @@ export function ImageInspectorPanel(props) {
       // Keep the image info section pinned right below "操作 / Actions".
       column.appendChild(hostRef.current.host)
     }
+    hostRef.current.actions = actions
   }, [apiRef, canvasRef, detachHost, documentFileRef, fileMetaRef])
 
   useEffect(() => {
@@ -201,6 +209,20 @@ export function ImageInspectorPanel(props) {
 
   return createPortal(
     <>
+      {actionsHost && createPortal(
+        <button
+          type="button"
+          className="ToolIcon ToolIcon_type_button ToolIcon_size_medium ToolIcon_type_button--show"
+          title={t('imgInfo.download')}
+          aria-label={t('imgInfo.download')}
+          disabled={!info.fileId}
+          onPointerDown={event => event.stopPropagation()}
+          onClick={event => { event.stopPropagation(); void onDownload(info) }}
+        >
+          <span className="ToolIcon__icon"><DownloadIcon /></span>
+        </button>,
+        actionsHost,
+      )}
       <legend>{t('imgInfo.title')}</legend>
       <div
         className="dxc-image-info"

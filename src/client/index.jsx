@@ -8,9 +8,10 @@
 import excalidrawCss from '@excalidraw/excalidraw/index.css'
 import { exportToBlob, exportToSvg, restoreElements } from '@excalidraw/excalidraw'
 import { useEffect, useState } from 'react'
+import { exportPadding } from './image-export.js'
 
 /** Headless export helpers reused by the Host when no browser panel is open. */
-export const headlessExporters = { exportToBlob, exportToSvg, restoreElements }
+export const headlessExporters = { exportToBlob, exportToSvg, restoreElements, exportPadding }
 import { canvasApi } from './api.js'
 import { PluginSettingsPage } from './ai-controls.jsx'
 import { CanvasIcon } from './icons.jsx'

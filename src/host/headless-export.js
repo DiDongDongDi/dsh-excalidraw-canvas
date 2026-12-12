@@ -131,7 +131,7 @@ function harnessHtml(token, format, scale) {
           exportScale: multiplier,
         }),
         files: files,
-        exportPadding: 24,
+        exportPadding: exporters.exportPadding(elements),
       };
       var format = ${JSON.stringify(format)};
       if (format === 'svg') {

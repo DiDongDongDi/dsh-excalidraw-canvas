@@ -94,6 +94,7 @@ function targetBody(target) {
 
 /** The canvas API the panel calls. */
 export const canvasApi = {
+  assetFile: (ref, target, session) => BASE + '/asset-file' + withSession(`ref=${encodeURIComponent(ref)}&${targetQuery(target)}`, session),
   gallery: body => body ? post('/gallery', body) : get('/gallery'),
   galleryImage: key => BASE + '/gallery?image=' + encodeURIComponent(key),
   library: (session, scan) => get('/library' + withSession(scan ? 'scan=1' : '', session)),

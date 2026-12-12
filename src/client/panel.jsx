@@ -37,6 +37,8 @@ import { AssetLibrary } from './asset-library.jsx'
 import { ReferenceGallery } from './reference-gallery.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { ImageInspectorPanel } from './image-inspector-panel.jsx'
+import { canDownloadOriginal, exportPadding } from './image-export.js'
+import { download, namedImage } from './asset-transfer.js'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
 import { GenerationOverlay } from './generation-overlay.jsx'
 import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
@@ -339,8 +341,6 @@ const MINIMAP_HEIGHT = 96
 const MINIMAP_INTERVAL_MS = 120
 /** Default pixel multiplier for exports; 1 is Excalidraw's own default and looks soft. */
 const EXPORT_SCALE = 2
-/** Breathing room around a saved or downloaded picture, in scene units. */
-const EXPORT_PADDING = 24
 /** Storage key holding the canvas this browser showed last. */
 const LAST_CANVAS_KEY = 'dsh-excalidraw-canvas.last-canvas'
 /** The key this plugin used before it was renamed, read once as a fallback. */
@@ -555,7 +555,8 @@ async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelectio
   if (api === null) return null
   const multiplier = Math.min(4, Math.max(1, Math.round(scale)))
   const all = api.getSceneElements()
-  const selected = honourSelection ? Object.keys(api.getAppState()?.selectedElementIds ?? {}) : []
+  const ids = api.getAppState()?.selectedElementIds ?? {}
+  const selected = honourSelection ? Object.keys(ids).filter(id => ids[id]) : []
   let elements = all
   let scoped = false
   if (selected.length > 0) {
@@ -582,7 +583,7 @@ async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelectio
       exportScale: multiplier,
     },
     files: api.getFiles(),
-    exportPadding: EXPORT_PADDING,
+    exportPadding: exportPadding(elements),
   }
   const blob = isSvg
     ? new Blob([(await exportToSvg(options)).outerHTML], { type: 'image/svg+xml' })
@@ -1235,7 +1236,7 @@ function renderPanel(props) {
         exportScale: multiplier,
       },
       files,
-      exportPadding: padding,
+      exportPadding: exportPadding(elements, padding),
       getDimensions: (width, height) => ({
         width: Math.round(width * multiplier),
         height: Math.round(height * multiplier),
@@ -1524,6 +1525,31 @@ function renderPanel(props) {
       error => setFailure(`${t('error.export')}: ${error.message}`),
     )
   }, [downloadCanvas, flash, t])
+
+  async function downloadSelectedImage(info) {
+    const api = apiRef.current
+    const selected = api?.getAppState().selectedElementIds ?? {}
+    // The inspector polls selection. Never let a stale click export a different selection or the full canvas.
+    if (!selected[info.elementId] || Object.keys(selected).filter(id => selected[id]).length !== 1) return
+    const image = api.getSceneElements().find(el => el.id === info.elementId && el.type === 'image')
+    if (!image || image.fileId !== info.fileId) return
+    if (!canDownloadOriginal(image)) return downloadPicture('png')
+
+    const file = api.getFiles()[image.fileId]
+    const ref = file?.originalAssetPath || info.assetPath
+    const url = ref ? canvasApi.assetFile(ref, target, sessionId) : file?.dataURL
+    try {
+      if (!ref && !url?.startsWith('data:image/')) throw new Error(t('imgInfo.unavailable'))
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(t('imgInfo.unavailable'))
+      const blob = await response.blob()
+      if (!blob.type.startsWith('image/')) throw new Error(t('imgInfo.unavailable'))
+      download(namedImage(targetLabel(target) || 'image', blob))
+      flash(t('imgInfo.downloaded'))
+    } catch (error) {
+      setFailure(`${t('error.export')}: ${error.message}`)
+    }
+  }
 
   /**
    * A format menu closes when the pointer goes anywhere else, or on Escape.
@@ -2075,7 +2101,7 @@ function renderPanel(props) {
                 exportScale: multiplier,
               },
               files: scopedFiles,
-              exportPadding: picked.length === 1 && picked[0].type === 'image' ? 0 : 16,
+              exportPadding: exportPadding(picked, 16),
               getDimensions: (width, height) => ({
                 width: Math.round(width * multiplier),
                 height: Math.round(height * multiplier),
@@ -2726,6 +2752,7 @@ function renderPanel(props) {
           />
           <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} target={target} sessionId={sessionId} />
           <ImageInspectorPanel
+            onDownload={downloadSelectedImage}
             apiRef={apiRef}
             canvasRef={canvasBoxRef}
             fileMetaRef={fileMetaRef}

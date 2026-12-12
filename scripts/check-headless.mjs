@@ -10,6 +10,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../index.js'
+import { blankPng } from '../src/host/excalidraw-image.js'
 
 const workspace = await mkdtemp(join(tmpdir(), 'dsh-excalidraw-headless-'))
 try {
@@ -172,6 +173,19 @@ try {
     const svgText = await readFile(join(workspace, 'excalidraw', 'bg-arch.svg'), 'utf8')
     if (!svgRes.exported || !svgText.includes('<svg')) {
       throw new Error('exported SVG is not a valid SVG file')
+    }
+    // A single image exports at its exact scaled size, with no diagram margin.
+    const dataURL = 'data:image/png;base64,' + Buffer.from(blankPng()).toString('base64')
+    await writeFile(join(workspace, 'excalidraw', 'photo.excalidraw'), JSON.stringify({
+      type: 'excalidraw', version: 2,
+      elements: [{ id: 'layer', type: 'image', fileId: 'img', x: 60, y: 30, width: 315, height: 420, status: 'saved' }],
+      files: { img: { id: 'img', mimeType: 'image/png', dataURL, created: 1 } },
+    }))
+    const photo = await exp.execute({ name: 'photo', format: 'png', scale: 2 }, {})
+    if (!photo.exported) throw new Error(`image export failed: ${photo.summary}`)
+    const image = await readFile(join(workspace, 'excalidraw', 'photo.png'))
+    if (image.readUInt32BE(16) !== 630 || image.readUInt32BE(20) !== 840) {
+      throw new Error('image-only export should be 630 × 840 without padding')
     }
     // Optional preview output path when invoked with a destination argument.
     const previewDest = process.argv[2]
