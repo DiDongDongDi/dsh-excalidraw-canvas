@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { DownloadIcon } from './icons.jsx'
+import { findActionButtons, InspectorDownload } from './inspector-download.jsx'
 import { formatInspectorBytes, formatMimeTag, resolveSelectedImageInfo } from './image-inspector.js'
 
 const POLL_MS = 80
@@ -43,10 +43,7 @@ function findInspectorColumn(canvasRoot) {
   if (!menu) return null
   const column = menu.querySelector('.panelColumn')
   if (!column) return null
-  // Excalidraw uses 操作 for both zh-CN and ja-JP. Avoid matching the Layers button list.
-  const legend = Array.from(column.querySelectorAll('fieldset > legend'))
-    .find(node => /^(操作|Actions)$/i.test(node.textContent.trim()))
-  return { menu, column, actions: legend?.parentElement.querySelector('.buttonList') ?? null }
+  return { menu, column, actions: findActionButtons(column) }
 }
 
 /**
@@ -209,20 +206,8 @@ export function ImageInspectorPanel(props) {
 
   return createPortal(
     <>
-      {actionsHost && createPortal(
-        <button
-          type="button"
-          className="ToolIcon ToolIcon_type_button ToolIcon_size_medium ToolIcon_type_button--show"
-          title={t('imgInfo.download')}
-          aria-label={t('imgInfo.download')}
-          disabled={!info.fileId}
-          onPointerDown={event => event.stopPropagation()}
-          onClick={event => { event.stopPropagation(); void onDownload(info) }}
-        >
-          <span className="ToolIcon__icon"><DownloadIcon /></span>
-        </button>,
-        actionsHost,
-      )}
+      {actionsHost && <InspectorDownload host={actionsHost} label={t('imgInfo.download')}
+        disabled={!info.fileId} onClick={() => onDownload(info)} />}
       <legend>{t('imgInfo.title')}</legend>
       <div
         className="dxc-image-info"

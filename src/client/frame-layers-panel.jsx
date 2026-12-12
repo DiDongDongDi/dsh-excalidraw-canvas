@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CaptureUpdateAction } from '@excalidraw/excalidraw'
+import { findActionButtons, InspectorDownload } from './inspector-download.jsx'
 import { DownloadIcon, EyeIcon, EyeOffIcon, GripIcon, LayersIcon, LockIcon, UnlockIcon } from './icons.jsx'
 import { reorderFrameLayer, resolveActiveFrame, toggleLayerLock, toggleLayerVisibility } from './frame-layers.js'
 
@@ -78,10 +79,11 @@ export function FrameLayersPanel(props) {
   const { apiRef, canvasRef, t, target = null, sessionId = undefined } = props
   const [active, setActive] = useState(null)
   const [portalHost, setPortalHost] = useState(null)
+  const [actionsHost, setActionsHost] = useState(null)
   const [drag, setDrag] = useState(null) // { id, fromIndex, overIndex } | null
   const listRef = useRef(null)
   const sigRef = useRef('')
-  const hostRef = useRef({ menu: null, fieldset: null, host: null })
+  const hostRef = useRef({ menu: null, fieldset: null, host: null, actions: null })
   const activeRef = useRef(null)
   activeRef.current = active
 
@@ -96,8 +98,9 @@ export function FrameLayersPanel(props) {
     if (prev.host && prev.host.parentNode) {
       prev.host.parentNode.removeChild(prev.host)
     }
-    hostRef.current = { menu: null, fieldset: null, host: null }
+    hostRef.current = { menu: null, fieldset: null, host: null, actions: null }
     setPortalHost(null)
+    setActionsHost(null)
   }, [])
 
   const syncNow = useCallback(() => {
@@ -126,6 +129,9 @@ export function FrameLayersPanel(props) {
       if (hostRef.current.host !== null) detachHost()
       return
     }
+    const column = next.frameSelected && fieldset.closest('.panelColumn')
+    const actions = column ? findActionButtons(column) : null
+    if (hostRef.current.actions !== actions) setActionsHost(actions)
     if (hostRef.current.fieldset !== fieldset || !hostRef.current.host || !fieldset.contains(hostRef.current.host)) {
       if (hostRef.current.menu) {
         hostRef.current.menu.removeAttribute('data-dxc-frame-layers-menu')
@@ -145,6 +151,7 @@ export function FrameLayersPanel(props) {
       hostRef.current = { menu, fieldset, host }
       setPortalHost(host)
     }
+    hostRef.current.actions = actions
   }, [apiRef, canvasRef, detachHost])
 
   useEffect(() => {
@@ -315,6 +322,9 @@ export function FrameLayersPanel(props) {
 
   if (!active) return null
   const files = apiRef.current?.getFiles?.() ?? {}
+  const downloadLabel = t(active.layers.length > 1 ? 'layers.downloadZip' : 'layers.download')
+  const disabled = props.downloading || !active.layers.length
+  const downloadFrame = () => props.onDownload(active.frame.id)
 
   const content = (
     <div
@@ -324,6 +334,10 @@ export function FrameLayersPanel(props) {
       onWheel={e => e.stopPropagation()}
     >
       <div className="dxc-frame-layers-head-row">
+        {active.frameSelected && (actionsHost
+          ? <InspectorDownload host={actionsHost} label={downloadLabel} disabled={disabled} onClick={downloadFrame} />
+          : <button type="button" className="dxc-frame-svg-btn" title={downloadLabel} aria-label={downloadLabel}
+              disabled={disabled} onClick={downloadFrame}><DownloadIcon size={12} /></button>)}
         <button
           type="button"
           className={`dxc-frame-layers-head ${active.frameSelected ? 'dxc-frame-layers-head--active' : ''}`}

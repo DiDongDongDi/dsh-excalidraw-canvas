@@ -31,6 +31,10 @@ Drag an asset to a canvas or the chat input, or use its quick actions. Chat atta
 
 The library keeps independent local copies under `$DSH_HOME/excalidraw-canvas/libraries`, separated by workspace path. This uses additional disk space. Removing the last canvas placement leaves the asset available. Deleting a library item leaves existing canvas copies intact.
 
+## Download a frame
+
+Select a frame and use **Download** in the Actions panel or the top toolbar. A single layer downloads directly. Multiple layers download as one ZIP in front-to-back order, including hidden layers. Bound labels stay with their shapes. To export the visible composition cropped to the frame, choose PNG or JPG from the toolbar dropdown.
+
 ## Install
 
 Requires DeepSeek Harness **0.2.2-rc.5** (declared as `engines.dsh`) and Node

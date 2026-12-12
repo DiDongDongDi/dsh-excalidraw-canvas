@@ -237,21 +237,8 @@ export function normalizeFrameChildrenOrder(elements) {
   })
 }
 
-/**
- * Reorder one layer inside `frameId` to `targetVisualIndex` (0 = frontmost/top
- * of the visual layer list). Preserves every element outside the frame in place,
- * keeps bound text elements immediately attached to their containers, and keeps
- * Excalidraw's fractional `index` sequence strictly monotonic.
- *
- * @param elements - full scene elements (including deleted, if present).
- * @param frameId - owning frame id.
- * @param draggedId - id of the moved layer element.
- * @param targetVisualIndex - 0-based destination index in the front-to-back visual list.
- * @returns updated elements array, or the original array if no move is needed.
- */
-export function reorderFrameLayer(elements, frameId, draggedId, targetVisualIndex) {
-  if (!Array.isArray(elements) || !frameId || !draggedId) return elements
-
+/** One entry per layer in paint order, with its attached labels. */
+export function frameMemberUnits(elements, frameId) {
   // Group each direct live child of `frameId` with any bound text elements (`containerId === child.id`).
   const boundByContainer = new Map()
   const boundIds = new Set()
@@ -268,9 +255,6 @@ export function reorderFrameLayer(elements, frameId, draggedId, targetVisualInde
 
   // Collect all slots occupied by frame children (and their bound texts) in paint order (back -> front).
   const memberUnits = [] // each unit: { id, items: [el, ...boundTexts] }
-  const occupiedSlots = [] // array indices in `elements` occupied by frame member items
-  const occupiedIndices = [] // existing fractional `index` values at those slots
-  const memberItemIds = new Set()
 
   for (let i = 0; i < elements.length; i += 1) {
     const el = elements[i]
@@ -279,11 +263,32 @@ export function reorderFrameLayer(elements, frameId, draggedId, targetVisualInde
       const attached = boundByContainer.get(el.id) ?? []
       const items = [el, ...attached]
       memberUnits.push({ id: el.id, items })
-      for (const item of items) memberItemIds.add(item.id)
     }
   }
 
+  return memberUnits
+}
+
+/**
+ * Reorder one layer inside `frameId` to `targetVisualIndex` (0 = frontmost/top
+ * of the visual layer list). Preserves every element outside the frame in place,
+ * keeps bound text elements immediately attached to their containers, and keeps
+ * Excalidraw's fractional `index` sequence strictly monotonic.
+ *
+ * @param elements - full scene elements (including deleted, if present).
+ * @param frameId - owning frame id.
+ * @param draggedId - id of the moved layer element.
+ * @param targetVisualIndex - 0-based destination index in the front-to-back visual list.
+ * @returns updated elements array, or the original array if no move is needed.
+ */
+export function reorderFrameLayer(elements, frameId, draggedId, targetVisualIndex) {
+  if (!Array.isArray(elements) || !frameId || !draggedId) return elements
+
+  const memberUnits = frameMemberUnits(elements, frameId)
   if (memberUnits.length < 2) return elements
+  const occupiedSlots = []
+  const occupiedIndices = []
+  const memberItemIds = new Set(memberUnits.flatMap(unit => unit.items.map(item => item.id)))
   for (let i = 0; i < elements.length; i += 1) {
     const el = elements[i]
     if (el && memberItemIds.has(el.id)) {

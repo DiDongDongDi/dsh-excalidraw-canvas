@@ -39,7 +39,8 @@ import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { ImageInspectorPanel } from './image-inspector-panel.jsx'
 import { canDownloadOriginal, exportPadding } from './image-export.js'
 import { download, namedImage } from './asset-transfer.js'
-import { normalizeFrameChildrenOrder } from './frame-layers.js'
+import { normalizeFrameChildrenOrder, resolveActiveFrame } from './frame-layers.js'
+import { frameDownloadFile } from './frame-download.js'
 import { CanvasMinimap } from './canvas-minimap.jsx'
 import { GenerationOverlay } from './generation-overlay.jsx'
 import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
@@ -323,12 +324,22 @@ async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelectio
   let elements = all
   let scoped = false
   if (selected.length > 0) {
-    const picked = selectionElements(all, new Set(selected))
+    const wanted = new Set(selected)
+    for (const element of all) if (wanted.has(element.frameId)) wanted.add(element.id)
+    const picked = selectionElements(all, wanted)
     if (picked.length > 0) {
       elements = picked
       scoped = true
     }
   }
+  const exportingFrame = selected.length === 1
+    ? elements.find(el => el.id === selected[0] && el.type === 'frame')
+    : undefined
+  const blob = await renderElementsBlob(elements, api.getFiles(), api.getAppState(), format, multiplier, { embedScene, exportingFrame })
+  return { blob, scoped }
+}
+
+async function renderElementsBlob(elements, files, appState, format, multiplier, { embedScene, exportingFrame } = {}) {
   const editablePng = format === 'excalidraw.png'
   const editableSvg = format === 'excalidraw.svg'
   const embed = embedScene === true || editablePng || editableSvg
@@ -338,17 +349,18 @@ async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelectio
   const options = {
     elements,
     appState: {
-      ...api.getAppState(),
+      ...appState,
       exportBackground: opaque || embed,
       ...(opaque ? { viewBackgroundColor: '#ffffff' } : {}),
       exportWithDarkMode: false,
       exportEmbedScene: embed,
       exportScale: multiplier,
     },
-    files: api.getFiles(),
-    exportPadding: exportPadding(elements),
+    files,
+    exportingFrame,
+    exportPadding: exportingFrame ? 0 : exportPadding(elements),
   }
-  const blob = isSvg
+  return isSvg
     ? new Blob([(await exportToSvg(options)).outerHTML], { type: 'image/svg+xml' })
     : await exportToBlob({
       ...options,
@@ -360,7 +372,6 @@ async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelectio
         scale: multiplier,
       }),
     })
-  return { blob, scoped }
 }
 
 /**
@@ -542,6 +553,7 @@ function renderPanel(props) {
   /** Which picture button has its format menu open: `save`, `download` or null. */
   const [formatMenu, setFormatMenu] = useState(null)
   const [libraryOpen, setLibraryOpen] = useState(false)
+  const [downloadingFrame, setDownloadingFrame] = useState(false)
   const [galleryTarget, visitCase] = useState(null)
   const draftRef = useRef(null)
   const [selectionSaved, setSelectionSaved] = useState(0)
@@ -1290,6 +1302,17 @@ function renderPanel(props) {
     )
   }, [downloadCanvas, flash, t])
 
+  async function originalImage(file, assetPath) {
+    const ref = file?.originalAssetPath || assetPath || file?.assetPath
+    const url = ref ? canvasApi.assetFile(ref, target, sessionId) : file?.dataURL
+    if (!ref && !url?.startsWith('data:image/')) throw new Error(t('imgInfo.unavailable'))
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(t('imgInfo.unavailable'))
+    const blob = await response.blob()
+    if (!blob.type.startsWith('image/')) throw new Error(t('imgInfo.unavailable'))
+    return blob
+  }
+
   async function downloadSelectedImage(info) {
     const api = apiRef.current
     const selected = api?.getAppState().selectedElementIds ?? {}
@@ -1299,19 +1322,48 @@ function renderPanel(props) {
     if (!image || image.fileId !== info.fileId) return
     if (!canDownloadOriginal(image)) return downloadPicture('png')
 
-    const file = api.getFiles()[image.fileId]
-    const ref = file?.originalAssetPath || info.assetPath
-    const url = ref ? canvasApi.assetFile(ref, target, sessionId) : file?.dataURL
     try {
-      if (!ref && !url?.startsWith('data:image/')) throw new Error(t('imgInfo.unavailable'))
-      const response = await fetch(url)
-      if (!response.ok) throw new Error(t('imgInfo.unavailable'))
-      const blob = await response.blob()
-      if (!blob.type.startsWith('image/')) throw new Error(t('imgInfo.unavailable'))
+      const blob = await originalImage(api.getFiles()[image.fileId], info.assetPath)
       download(namedImage(targetLabel(target) || 'image', blob))
       flash(t('imgInfo.downloaded'))
     } catch (error) {
       setFailure(`${t('error.export')}: ${error.message}`)
+    }
+  }
+
+  // The toolbar's format menu still requests a composite PNG or JPG explicitly.
+  async function downloadSelection(expectedFrameId) {
+    const api = apiRef.current
+    if (!api || downloadingFrame) return
+    const elements = api.getSceneElements()
+    const active = resolveActiveFrame(elements, api.getAppState())
+    if (expectedFrameId && (!active?.frameSelected || active.frame.id !== expectedFrameId)) return
+    if (!active?.frameSelected) return downloadPicture('png')
+    if (!active.layers.length) return flash(t('layers.empty'))
+
+    const files = api.getFiles()
+    const metadata = fileMetaRef.current
+    setDownloadingFrame(true)
+    if (active.layers.length > 1) flash(t('layers.preparing'))
+    try {
+      const file = await frameDownloadFile(active, elements, async (name, items) => {
+        const image = items[0].type === 'image' ? items[0] : null
+        const source = image && files[image.fileId]
+        if (image && items.length === 1 && canDownloadOriginal(image)) {
+          return namedImage(name, await originalImage(source, metadata[image.fileId]?.assetPath))
+        }
+        if (image && !source?.dataURL) throw new Error(t('imgInfo.unavailable'))
+        const inputs = image ? { [image.fileId]: source } : {}
+        return namedImage(name, await renderElementsBlob(items, inputs, {}, 'png', EXPORT_SCALE))
+      })
+      if (file) {
+        download(file)
+        flash(t('layers.downloaded'))
+      }
+    } catch (error) {
+      setFailure(`${t('error.export')}: ${error.message}`)
+    } finally {
+      setDownloadingFrame(false)
     }
   }
 
@@ -2364,8 +2416,8 @@ function renderPanel(props) {
             className="dxc-icon-button"
             title={t('toolbar.download')}
             aria-label={t('toolbar.download')}
-            onClick={() => downloadPicture('png')}
-            disabled={!showCanvas}
+            onClick={() => void downloadSelection()}
+            disabled={!showCanvas || downloadingFrame}
           >
             <DownloadIcon size={15} />
           </button>
@@ -2515,7 +2567,8 @@ function renderPanel(props) {
             onChange={onChange}
             UIOptions={UI_OPTIONS}
           />
-          <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} target={target} sessionId={sessionId} />
+          <FrameLayersPanel apiRef={apiRef} canvasRef={canvasBoxRef} t={t} target={target} sessionId={sessionId}
+            onDownload={downloadSelection} downloading={downloadingFrame} />
           <ImageInspectorPanel
             onDownload={downloadSelectedImage}
             apiRef={apiRef}
