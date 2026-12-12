@@ -55,13 +55,11 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
   const [items, setItems] = useState([])
   const [stars, setStars] = useState(new Map())
   const [current, inspect] = useState(null)
-  const [version, choose] = useState(null)
   const [columns, resize] = useState(4)
   const [notice, notify] = useState('')
-  const [translation, translate] = useState(null)
   const [provider, setProvider] = useState('')
   const [pending, confirm] = useState(null)
-  const [manual, setManual] = useState(false)
+  const [menu, setMenu] = useState(null)
   const [config, setConfig] = useState(null)
   const [loading, load] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -72,10 +70,6 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
   const start = useAssetDrag(canvasRef, transfer, setDragging)
   const feed = useRef(null)
   const launch = useRef(null)
-  const selected = current?.variants.find(v => v.id === version) || current
-  const picture = selected?.picture ? selected : current
-  const translated = selected && translation?.id === selected.id && translation.prompt === selected.prompt ? translation.text : ''
-
   async function transfer(action, [art], point) {
     if (busy) return
     const api = apiRef.current
@@ -87,9 +81,7 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
       const blob = await response.blob()
       if (action === 'canvas') {
         const part = await placement({}, blob)
-        if (readOnly || !api || apiRef.current !== api || api.getAppState().viewModeEnabled) throw new Error(t('library.readonly'))
-        placeAssets(api, [part], point)
-        canvasRef.current?.querySelector('.excalidraw')?.focus({ preventScroll:true })
+        placeAssets(api, [part], point, { apiRef, canvasRef, readOnly, t })
         notify(label('已添加到画布','Added to canvas'))
       } else {
         const file = namedImage(art.title || art.model, blob)
@@ -106,7 +98,7 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
   function actions(art) {
     return <div className="dg-actions">{['canvas','chat','download'].map(key =>
       <button key={key} disabled={busy || (key === 'canvas' && readOnly)}
-        onClick={() => transfer(key, [art])}>{t('library.' + key)}</button>)}</div>
+        onClick={() => { setMenu(null); transfer(key, [art]) }}>{t('library.' + key)}</button>)}</div>
   }
 
   function apply(preset, append = false) {
@@ -116,26 +108,15 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
   }
 
   async function useCase(item, chosen, translation) {
-    const draft = draftRef.current
+    const source = launch.current
     const settings = config || await canvasApi.imageConfig().catch(() => null)
-    const model = draft?.model || computeBackendSelectorState({ config:settings }).effectiveModel
+    const model = draftRef.current?.model || computeBackendSelectorState({ config:settings }).effectiveModel
     const sample = chosen || variantFor(item, model)
+    if (!source?.isConnected || source.getAttribute('aria-expanded') !== 'true') return
+    const draft = draftRef.current
     const preset = galleryPreset(item, sample, translation, dimensions)
     if (draft?.prompt.trim() || draft?.hasImage) confirm(preset)
     else apply(preset)
-  }
-
-  async function requestTranslation() {
-    setManual(true)
-    if (translated) return translate(null)
-    notify(label('翻译中…','Translating…'))
-    try {
-      const { text } = await canvasApi.gallery({ action:'translate', id:selected.id, provider })
-      translate({ id:selected.id, prompt:selected.prompt, text })
-      notify('')
-    } catch {
-      notify(label('翻译未完成，仍可使用原文或重试','Translation unavailable. Use the original or retry.'))
-    }
   }
 
   function preview(item) {
@@ -145,19 +126,19 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
 
   function show(item) {
     notify('')
-    translate(null)
-    setManual(false)
-    choose(preview(item).id)
+    setMenu(null)
     inspect(item)
   }
 
   function change(values) {
+    setMenu(null)
     Object.assign(view, values, { top: 0 })
     setFilters({ ...view })
     if (feed.current) feed.current.scrollTop = 0
   }
 
   function close() {
+    setMenu(null)
     confirm(null)
     setOpen(false)
     inspect(null)
@@ -170,6 +151,7 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
 
   function receive(result) {
     setItems(result.items)
+    inspect(previous => previous && (result.items.find(c => c.id === previous.id) || null))
     setProvider(result.translator)
     setUnavailable(result.unavailable)
     setWarnings(result.warnings)
@@ -248,12 +230,16 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
       <button className="dg-photo" onClick={() => show(item)}>
         <Picture key={art.picture} item={art} label={label} drag={e => start(e, art)}/>
         <span className="dg-name" title={item.title}>{item.title}</span>
-        <small>{sample.verified && label('已验证 · ','Verified · ')}{item.author || item.source} · {art.model || label('模型未知','Unknown model')}</small>
+        <small>{art.author || art.source} · {art.model || label('模型未知','Unknown model')}</small>
+        {sample !== item && <small>{sample.model} · {sample.source} · {!sample.picture ? label('展示原图','Original image') :
+          sample.verified ? label('已验证','Verified') : label('已适配','Adapted')}</small>}
       </button>
       {star(item)}
       <div className="dg-actions dg-quick">
         <button className="dg-primary" disabled={!generate} onClick={() => useCase(item)}>{label('用同款','Use')}</button>{copy(sample)}
-        <button aria-label={t('library.more')} onClick={() => show(item)}>•••</button></div>
+        <button aria-label={t('library.more')} aria-expanded={menu === item.id}
+          onClick={() => setMenu(menu === item.id ? null : item.id)}>•••</button>
+        {menu === item.id && actions(art)}</div>
     </article>
   }
 
@@ -262,8 +248,8 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
     <button ref={launch} className="dal-launch dg-launch" hidden={libraryOpen} aria-expanded={open}
       onClick={() => { closeLibrary(); setOpen(true) }}><ImageIcon/>{title}</button>
     {open && <div className="dg-shade" style={dragging ? { opacity:0, pointerEvents:'none' } : undefined}
-      onClick={e => { if (e.target === e.currentTarget) close() }}
-      onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') pending ? confirm(null) : current ? inspect(null) : close() }}>
+      onClick={e => { if (!e.target.closest('.dg-quick')) setMenu(null); if (e.target === e.currentTarget) close() }}
+      onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') pending ? confirm(null) : menu ? setMenu(null) : current ? inspect(null) : close() }}>
       <section className="dg-dialog" role="dialog" aria-label={title}>
         <div className="dg-bar">
           {current && <button aria-label={t('library.back')} onClick={() => { inspect(null); notify('') }}>←</button>}
@@ -309,41 +295,69 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
             <div key={i} className="dg-col">{results.filter((_,j) => j % columns === i).map(card)}
               {removed.filter((_,j) => (j+results.length) % columns === i).map(b =>
                 <article className="dg-card dg-missing" key={b.id}>{star(b)}<br/>{b.title}<br/>
-                  {unavailable.includes(b.id.split(':')[0]) ? label('暂不可用','Unavailable') : label('来源已下架','Source removed')}
+                  {unavailable.includes('*') || unavailable.includes(b.id.split(':')[0]) ? label('暂不可用','Unavailable') : label('来源已下架','Source removed')}
                 </article>)}
             </div>)
           : <div className="dg-empty">{loading ? '…' : t('library.noResults')}<br/>
             <button onClick={() => change({ category:'', styles:'', scenes:'', query:'', seed:0 })}>{label('清空筛选','Reset filters')}</button></div>}
         </div>
-        {current && <div className="dg-detail">
-          <div className="dg-art"><Picture key={picture.picture} item={picture} label={label} large drag={e => start(e,picture)}/></div>
-          <div className="dg-info">
-            <h2>{current.title}</h2>
-            <div>{current.author} · {current.source} · {current.model || label('模型未知','Unknown model')}</div>
-            <div>{[current.category,...current.styles,...current.scenes,...current.tags,...current.topics].filter(Boolean).join(' · ')}</div>
-            {current.recommended.length > 0 && <span>{label('推荐模型','Recommended')} · {current.recommended.join(', ')}</span>}
-            {current.verifiedModels.length > 0 && <span>{label('已验证模型','Verified')} · {current.verifiedModels.join(', ')}</span>}
-            {!!current.variants.length && <div className="dg-actions">{[current,...current.variants].map(v =>
-              <button key={v.id} aria-pressed={v === selected} onClick={() => { choose(v.id); setManual(true); translate(null) }}>
-                {v === current ? label('原版','Original') : v.model}</button>)}</div>}
-            <div>{selected.verified ? label('已验证','Verified') : selected !== current && label('已适配 · 未验证','Adapted · unverified')}
-              {selected !== current && <span> · {selected.author || selected.source} {selected.link && <a href={selected.link} target="_blank" rel="noreferrer">↗</a>}</span>}
-              {!selected.picture && <strong> · {label('暂无效果图，展示原图','No variant preview. Showing original.')}</strong>}</div>
-            <div className="dg-actions">
-              <button className="dg-primary" disabled={!generate} onClick={() => useCase(current,manual ? selected : null,translated)}>{label('用同款','Use')}</button>
-              {star(current)}{copy({ prompt:translated || selected.prompt })}
-              {current.link && <a href={current.link} target="_blank" rel="noreferrer">{label('查看来源','View source')} ↗</a>}</div>
-            {actions(picture)}
-            {selected.public && <div className="dg-actions">
-              <button onClick={requestTranslation}>{translated ? label('查看原文','Original text') : label('翻译成中文','Translate to Chinese')}</button>
-              <small>{provider}</small>
-            </div>}
-            <pre>{translated || selected.prompt}</pre>
-            <small>{[current.usage, selected !== current && selected.usage].filter(Boolean).join(' · ')}</small>
-            <small>{label('第三方内容归原作者所有，使用前请核对来源与授权。','Check the original author’s terms before using third-party content.')}</small>
-          </div>
-        </div>}
+        {current && <CaseDetail key={current.id} current={current} initialVersion={preview(current).id}
+          label={label} start={start} star={star} copy={copy} actions={actions} provider={provider}
+          useCase={generate ? useCase : null} />}
       </section>
     </div>}
+  </div>
+}
+
+function CaseDetail({ current, initialVersion, label, start, star, copy, actions, provider, useCase }) {
+  const [version, choose] = useState(initialVersion)
+  const [translation, translate] = useState(null)
+  const [manual, setManual] = useState(false)
+  const [status, setStatus] = useState('')
+  const selected = current?.variants.find(v => v.id === version) || current
+  const picture = selected?.picture ? selected : current
+  const translated = selected && translation?.id === selected.id && translation.prompt === selected.prompt ? translation.text : ''
+
+  async function requestTranslation() {
+    setManual(true)
+    if (translated) return translate(null)
+    setStatus('pending')
+    try {
+      const { text } = await canvasApi.gallery({ action:'translate', id:selected.id, provider })
+      translate({ id:selected.id, prompt:selected.prompt, text })
+      setStatus('')
+    } catch {
+      setStatus('error')
+    }
+  }
+
+  return <div className="dg-detail">
+    <div className="dg-art"><Picture key={picture.picture} item={picture} label={label} large drag={e => start(e,picture)}/></div>
+    <div className="dg-info">
+      <h2>{current.title}</h2>
+      <div>{current.author} · {current.source} · {current.model || label('模型未知','Unknown model')}</div>
+      <div>{[current.category,...current.styles,...current.scenes,...current.tags,...current.topics].filter(Boolean).join(' · ')}</div>
+      {current.recommended.length > 0 && <span>{label('推荐模型','Recommended')} · {current.recommended.join(', ')}</span>}
+      {current.verifiedModels.length > 0 && <span>{label('已验证模型','Verified')} · {current.verifiedModels.join(', ')}</span>}
+      {!!current.variants.length && <div className="dg-actions">{[current,...current.variants].map(v =>
+        <button key={v.id} aria-pressed={v === selected} onClick={() => { choose(v.id); setManual(true); translate(null); setStatus('') }}>
+          {v === current ? label('原版','Original') : v.model}</button>)}</div>}
+      <div>{selected.verified ? label('已验证','Verified') : selected !== current && label('已适配 · 未验证','Adapted · unverified')}
+        {selected !== current && <span> · {selected.author || selected.source} {selected.link && <a href={selected.link} target="_blank" rel="noreferrer">↗</a>}</span>}
+        {!selected.picture && <strong> · {label('暂无效果图，展示原图','No variant preview. Showing original.')}</strong>}</div>
+      <div className="dg-actions">
+        <button className="dg-primary" disabled={!useCase} onClick={() => useCase(current,manual ? selected : null,translated)}>{label('用同款','Use')}</button>
+        {star(current)}{copy({ prompt:translated || selected.prompt })}
+        {current.link && <a href={current.link} target="_blank" rel="noreferrer">{label('查看来源','View source')} ↗</a>}</div>
+      {actions(picture)}
+      {selected.public && <div className="dg-actions">
+        <button disabled={status === 'pending'} onClick={requestTranslation}>{translated ? label('查看原文','Original text') : label('翻译成中文','Translate to Chinese')}</button>
+        <small>{provider} {status === 'pending' && '…'}</small>
+        {status === 'error' && <small role="alert">{label('翻译未完成，仍可使用原文或重试','Translation unavailable. Use the original or retry.')}</small>}
+      </div>}
+      <pre>{translated || selected.prompt}</pre>
+      <small>{[current.usage, selected !== current && selected.usage].filter(Boolean).join(' · ')}</small>
+      <small>{label('第三方内容归原作者所有，使用前请核对来源与授权。','Check the original author’s terms before using third-party content.')}</small>
+    </div>
   </div>
 }

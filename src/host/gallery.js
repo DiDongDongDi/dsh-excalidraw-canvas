@@ -38,8 +38,12 @@ export function createGallery({ ctx, lock, sniff }) {
   async function build(refresh = false) {
     const warnings = []
     const unavailable = []
-    const config = await readJson(join(dirname(folder), 'gallery-sources.json'), {})
-    const indexes = await Promise.all(sourceList(dirname(folder), config).map(async source => {
+    const config = await readJson(join(dirname(folder), 'gallery-sources.json'), {}).catch(() => {
+      warnings.push('Invalid gallery-sources.json')
+      unavailable.push('*')
+      return {}
+    })
+    const indexes = await Promise.all(sourceList(dirname(folder), config, warnings, unavailable).map(async source => {
       const cache = join(folder, 'indexes', digest([source.id,source.index].join(':')))
       const remote = /^https?:/i.test(source.index)
       // Open from disk immediately. The panel requests an update in the background.
@@ -121,7 +125,7 @@ export function createGallery({ ctx, lock, sniff }) {
   async function image(id) {
     const location = (await list()).images.get(id)
     if (!location) fail(404, 'Unknown image')
-    const path = join(pictures, digest(JSON.stringify(location)))
+    const path = join(pictures, digest(id))
     const generation = epoch
     return lock(path, async () => {
       const cached = await readFile(path).catch(() => null)

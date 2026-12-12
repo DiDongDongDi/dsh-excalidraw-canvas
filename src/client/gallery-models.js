@@ -6,8 +6,13 @@ export function modelKey(model) {
 
 export function isVerified(item, model) {
   const key = modelKey(model)
-  return !!key && (item.verifiedModels.some(m => modelKey(m) === key) ||
-    [item, ...item.variants].some(v => v.verified && modelKey(v.model) === key))
+  return !!key && [item, ...item.variants].some(sample => verifiedModels(sample).includes(key))
+}
+
+export function verifiedModels(sample) {
+  const models = [...(sample.verifiedModels ?? [])]
+  if (sample.verified) models.push(sample.model)
+  return models.map(modelKey).filter(Boolean)
 }
 
 export function supportsNano(item) {
@@ -22,6 +27,14 @@ export function variantFor(item, model) {
 
 export const ratios = ['1:1', '4:5', '3:4', '4:3', '16:9', '9:16']
 
+export function nearestRatio(size) {
+  const distance = ratio => {
+    const [w,h] = ratio.split(':')
+    return Math.abs(Math.log(size * h / w))
+  }
+  return size ? [...ratios].sort((a,b) => distance(a) - distance(b))[0] : null
+}
+
 export function galleryPreset(item, sample, translated, dimensions) {
   const record = {
     id:item.id, title:item.title, author:item.author, source:item.source, link:item.link,
@@ -29,15 +42,9 @@ export function galleryPreset(item, sample, translated, dimensions) {
     versionSource:sample.source,
   }
   const picture = sample.picture || item.picture
-  const size = dimensions.get(picture)
-  const distance = ratio => {
-    const [w,h] = ratio.split(':')
-    return Math.abs(Math.log(size * h / w))
-  }
-  const verified = [...item.verifiedModels, ...[item,...item.variants].filter(v => v.verified).map(v => v.model)]
   return {
     record, picture, text:translated || sample.prompt,
-    ratio:size ? [...ratios].sort((a,b) => distance(a) - distance(b))[0] : null,
-    verified:verified.map(modelKey).filter(Boolean),
+    ratio:nearestRatio(dimensions.get(picture)),
+    verified:verifiedModels(sample),
   }
 }

@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { dataUrl } from './asset-transfer.js'
-import { modelKey, ratios as RATIOS } from './gallery-models.js'
+import { modelKey, nearestRatio, ratios as RATIOS } from './gallery-models.js'
 import { canvasApi } from './api.js'
 import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
 import { computeSelectionToolbarState } from './selection-toolbar.js'
@@ -51,23 +51,36 @@ export function AiGeneratePopover(props) {
   const { t, target, sessionId, initialMode = 'single', libraryReference, referenceElementId = null, onClose, onOpenSettings, onSubmitJob, onGenerated, onError } = props
   const [config, setConfig] = useState(null)
   const [mode, setMode] = useState(initialMode)
-  const [prompt, setPrompt] = useState('')
-  const [ratio, setRatio] = useState('1:1')
-  const [transparent, setTransparent] = useState(false)
+  const [prompt, setPrompt] = useState(props.preset?.text ?? '')
+  const [ratio, setRatio] = useState(props.preset?.ratio ?? '1:1')
+  const [transparent, setTransparent] = useState(props.preset?.transparent ?? false)
   const [includePreview, setIncludePreview] = useState(false)
-  const [profile, setProfile] = useState('')
+  const [profile, setProfile] = useState(props.preset?.profile ?? '')
   const [busy, setBusy] = useState(false)
   const { draftRef, preset } = props
   const [attach, setAttach] = useState(false)
   const [imageError, setImageError] = useState(false)
+  const ratioEdited = useRef(false)
 
   useEffect(() => {
     if (!preset) return
     setMode('single')
     setPrompt(preset.text)
-    setAttach(false)
+    setAttach(preset.attach ?? false)
     setImageError(false)
-    if (preset.ratio) setRatio(preset.ratio)
+    ratioEdited.current = false
+    if (preset.ratio) {
+      setRatio(preset.ratio)
+      return
+    }
+    // An auto-matched variant may not have been visible in the gallery.
+    const image = new Image()
+    image.fetchPriority = 'high'
+    image.onload = () => {
+      if (!ratioEdited.current) setRatio(nearestRatio(image.naturalWidth / image.naturalHeight))
+    }
+    image.src = canvasApi.galleryImage(preset.picture)
+    return () => { image.onload = null }
   }, [preset])
 
   useEffect(() => {
@@ -151,6 +164,7 @@ export function AiGeneratePopover(props) {
     if (typeof onSubmitJob === 'function') {
       onSubmitJob({
         target,
+        editPreset:preset && mode === 'single' ? { ...preset, text:prompt, ratio, profile, transparent, attach } : null,
         mode: jobMode,
         profile: selector.effectiveProfile,
         profileLabel: selector.effectiveLabel,
@@ -250,7 +264,7 @@ export function AiGeneratePopover(props) {
       />
 
       <div className="dxc-ai-row">
-        <select className="dxc-select" aria-label={t('ai.ratio')} value={ratio} onChange={e => setRatio(e.target.value)}>
+        <select className="dxc-select" aria-label={t('ai.ratio')} value={ratio} onChange={e => { ratioEdited.current = true; setRatio(e.target.value) }}>
           {RATIOS.map(r => <option key={r} value={r}>{r}</option>)}
         </select>
         {mode === 'single' && (

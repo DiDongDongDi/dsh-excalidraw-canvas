@@ -175,11 +175,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
           failures.push(item.name + ' · ' + err.message)
         }
       }
-      if (parts.length) {
-        if (!api || apiRef.current !== api || readOnly || api.getAppState().viewModeEnabled) throw new Error(tr('readonly'))
-        placeAssets(api, parts, point)
-        focusCanvas()
-      }
+      if (parts.length) placeAssets(api, parts, point, { apiRef, canvasRef, readOnly, t })
       if (files.length) await send(files)
       if (action === 'remove') { setDetail(null); setNewName(null) }
       if (['remove', 'upload', 'favorite', 'rename'].includes(action)) await refresh()

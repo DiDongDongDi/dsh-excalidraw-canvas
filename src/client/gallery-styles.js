@@ -25,9 +25,13 @@ export const GALLERY_CSS = `
 .dg-name { padding:7px 4px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;font-weight:600 }
 .dg-photo small { padding:2px 4px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
 .dg-card .dg-star { position:absolute;right:8px;top:8px;background:var(--paper);border-radius:50%;font-size:17px;width:30px;height:30px;box-shadow:0 2px 8px #0002 }
-.dg-card .dg-quick { display:none;position:absolute;left:6px;right:6px;bottom:54px;justify-content:space-evenly;border-radius:9px;background:var(--paper);padding:3px;box-shadow:0 2px 12px #0003;gap:0 }
+.dg-card .dg-quick { display:none;position:absolute;left:6px;right:6px;bottom:56px;justify-content:space-evenly;border-radius:9px;background:var(--paper);padding:3px;box-shadow:0 2px 12px #0003;gap:0 }
 .dg-card:hover .dg-quick,.dg-card:focus-within .dg-quick { display:flex }
 .dg-quick button { font-size:12px;padding:5px }
+.dg-dialog .dg-quick button { padding-inline:5px }
+.dg-card .dg-quick:has([aria-expanded=true]) { display:flex;bottom:4px;flex-wrap:wrap;max-height:calc(100% - 8px);overflow:auto }
+.dg-quick .dg-actions { width:100%;flex-wrap:wrap;justify-content:center;gap:0 }
+.dg-quick .dg-actions button { flex:1 }
 .dg-detail { display:grid;grid-template-columns:minmax(0,1.4fr) minmax(320px,1fr);overflow:auto;flex:1;overscroll-behavior:contain }
 .dg-art { display:grid;place-items:center;background:var(--surface);overflow:auto;padding:16px;min-height:150px }
 .dg-art img { max-height:100%;height:100%;object-fit:contain;min-height:0 }

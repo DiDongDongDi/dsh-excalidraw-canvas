@@ -1,6 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
 
 export const upstream = 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/'
 const assets = fileURLToPath(new URL('../../assets/gallery/', import.meta.url))
@@ -10,19 +11,27 @@ const strings = list => Array.isArray(list) ? list.filter(v => typeof v === 'str
 const text = v => typeof v === 'string' ? v.trim() : ''
 const link = v => remote(text(v)) ? text(v) : undefined
 
-export function sourceList(folder, config) {
+export function sourceList(folder, config, warnings, unavailable) {
   const sources = [
     { id:'community', title:'awesome-gpt-image-2', index:upstream + 'cases.json', bundled:resolve(assets, 'cases.json'), public:true },
     { id:'official', title:'DSH', index:resolve(assets, 'official.json'), public:true },
   ]
   const ids = new Set(sources.map(s => s.id))
-  for (const s of config.sources ?? []) {
-    if (!key.test(text(s.id)) || ids.has(s.id) || !text(s.index)) throw new Error('Invalid or duplicate source')
-    ids.add(s.id)
-    sources.push({
-      id:s.id, title:text(s.title) || s.id, public:s.public === true,
-      index:remote(s.index) ? new URL(s.index).href : resolve(folder, s.index),
-    })
+  if (!Array.isArray(config?.sources)) {
+    if (config?.sources !== undefined) warnings.push('Invalid sources list')
+    return sources
+  }
+  for (const s of config.sources) {
+    const id = text(s?.id)
+    try {
+      if (!key.test(id) || ids.has(id) || !text(s.index)) throw new Error()
+      const index = remote(s.index) ? new URL(s.index).href : resolve(folder, s.index)
+      sources.push({ id, title:text(s.title) || id, public:s.public === true, index })
+      ids.add(id)
+    } catch {
+      if (!ids.has(id)) unavailable.push(id)
+      warnings.push('Invalid or duplicate source · ' + id)
+    }
   }
   return sources
 }
@@ -86,9 +95,15 @@ export function parseIndex(source, data) {
     }
     ids.add(id)
     if (row.published === false) return null
-    if (text(row.image)) images.set(id, imagePath(source, row.image))
+    let picture
+    if (text(row.image)) {
+      const location = imagePath(source, row.image)
+      const revision = createHash('sha256').update(JSON.stringify([location,row.imageRevision])).digest('hex').slice(0,20)
+      picture = id + '@' + revision
+      images.set(picture, location)
+    }
     return {
-      id, source:source.title, public:source.public, picture:images.has(id) ? id : undefined,
+      id, source:source.title, public:source.public, picture,
       author:text(row.author || row.sourceLabel), link:link(row.sourceUrl) || link(row.githubUrl),
       usage:text(row.usage), prompt:row.prompt, model:text(row.model) || undefined, verified:row.verified === true,
       ...(variant ? { target:row.target } : {

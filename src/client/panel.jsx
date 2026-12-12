@@ -2737,6 +2737,10 @@ function renderPanel(props) {
             dark={theme}
             onCancel={cancelGenerationJob}
             onRetry={retryGenerationJob}
+            onEdit={aiPopover ? null : job => {
+              setAiPopover({ mode:'single', preset:job.retryDescriptor.editPreset })
+              dismissGenerationJob(job.id)
+            }}
             onDismiss={dismissGenerationJob}
           />
           <SelectionFloatingBar

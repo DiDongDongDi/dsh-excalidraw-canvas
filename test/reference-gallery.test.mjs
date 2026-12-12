@@ -85,7 +85,7 @@ test('independent indexes contribute cases and attributed variants without repla
   assert.notEqual(original.prompt, 'Ink study')
   assert.equal(original.variants[0].verified, true)
   assert.match(warnings.join(' '), /absent:550/)
-  for (const image of ['remote:550','team:550','team:ink']) {
+  for (const image of [matches[0].picture,matches.find(c => c.id === 'team:550').picture,original.variants[0].picture]) {
     assert.deepEqual((await call(null,'gallery?image=' + image)).raw, blankPng())
   }
   await call({ action:'bookmark', id:original.id, value:true })
@@ -176,7 +176,7 @@ test('daily and manual updates isolate failed sources, preserve offline images a
   assert.ok(first.items.some(c => c.id === 'community:550'))
   assert.equal(imageCount,0)
   await call({ action:'bookmark', id, value:true })
-  const image = c => c(null,'gallery?image='+id)
+  const image = c => c(null,'gallery?image='+first.items.find(item => item.id === id).picture)
   assert.deepEqual((await image(call)).raw, blankPng())
   const count = httpCount
   const next = boot()
@@ -201,4 +201,47 @@ test('daily and manual updates isolate failed sources, preserve offline images a
   assert.equal(result.bookmarks[0].title,example.title)
   assert.equal((await image(next)).status,404)
   assert.equal((await next({ action:'bookmark', id, value:false })).json.bookmarks.length,0)
+})
+
+test('a malformed source cannot take healthy cases offline or confuse replaced pictures', async t => {
+  const { settings, call } = await setup(t)
+  const index = join(settings, 'feed.json')
+  const publish = image => writeFile(index, JSON.stringify({ cases:[{ ...example, image }] }))
+  await configure(settings,[{ id:'invalid', index:'http://' },{ id:'studio', index }, { id:'studio', index }])
+  await publish('first.png')
+  const updated = Buffer.concat([blankPng(), Buffer.from('updated')])
+  await writeFile(join(settings,'first.png'), blankPng())
+  await writeFile(join(settings,'second.png'), updated)
+  const response = await call()
+  assert.equal(response.status,200)
+  assert.ok(response.json.warnings.length)
+  const before = response.json.items.find(c => c.id === 'studio:550')
+  const image = c => call(null,'gallery?image=' + encodeURIComponent(c.picture))
+  assert.deepEqual((await image(before)).raw, blankPng())
+  await publish('second.png')
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('Offline') })
+  const after = (await call({ action:'refresh' })).json.items.find(c => c.id === before.id)
+  assert.notEqual(before.picture,after.picture)
+  assert.deepEqual((await image(after)).raw, updated)
+  assert.equal((await image(before)).status,404)
+})
+
+test('anonymous fallback retries on failure and never sends drafts or a session', async t => {
+  const { settings, call } = await setup(t)
+  await configure(settings,[{ id:'public', index:'demo.json', public:true }])
+  await writeFile(join(settings,'demo.json'), JSON.stringify({cases:[example]}))
+  let failed = true
+  const sent = []
+  t.mock.method(globalThis,'fetch',async (url, options) => {
+    assert.equal(new URL(url).hostname,'edge.microsoft.com')
+    sent.push(JSON.parse(options.body))
+    return Response.json(failed ? [] : [{ translations:[{ text:'工作室肖像' }] }])
+  })
+  const req = { action:'translate', id:'public:550', provider:'Bing', prompt:'private edits', session:'test' }
+  assert.equal((await call()).json.translator,'Bing')
+  assert.deepEqual(sent,[])
+  assert.equal((await call(req)).status,500)
+  failed = false
+  assert.equal((await call(req)).json.text,'工作室肖像')
+  assert.deepEqual(sent,[[example.prompt],[example.prompt]])
 })

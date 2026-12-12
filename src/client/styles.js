@@ -1242,6 +1242,8 @@ export const PANEL_CSS = `
 }
 .dxc-gen-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 6px;
   margin-top: 2px;

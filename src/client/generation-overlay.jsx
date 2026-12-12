@@ -190,6 +190,12 @@ export function GenerationOverlay(props) {
                     >
                       {t('job.retry')}
                     </button>
+                    {job.retryDescriptor?.editPreset && (
+                      <button type="button" className="dxc-button" disabled={!props.onEdit}
+                        onClick={e => { e.stopPropagation(); props.onEdit?.(job) }}>
+                        {t('job.edit')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="dxc-button dxc-quiet"

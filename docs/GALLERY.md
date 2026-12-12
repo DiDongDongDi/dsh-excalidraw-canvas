@@ -51,3 +51,4 @@
 - 案例的 model 表示原图模型，留空显示未知。recommended 和 verifiedModels 是模型标识数组。案例或版本的 verified 仅适用于自身 model。模型匹配采用具体模型标识，支持 Nano Banana 3 和 nano-banana-3 作为 gemini-nano-banana-3 的别名。
 - 分类 category 为字符串。styles、scenes、tags、topics 使用字符串数组。featured 和 pinned 为布尔值，weight 为数值，date 使用带时区的 ISO 日期。优先置顶，其次按权重和日期降序排列，未指定则沿用来源顺序。精选推荐先展示已验证的 Nano Banana 3 案例。
 - 可以用空数组明确发布空索引。提供 totalCases 时它必须等于 cases 的条目数（含标为下架的记录）。
+- 如果替换了图片但保留原地址，更新该条目的 imageRevision 字符串以区别缓存版本。每天首次打开时后台检查更新，或用「刷新画廊」立即同步。失败时保留最近成功的数据。「清理图片缓存」只移除画廊图片副本。

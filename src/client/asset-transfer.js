@@ -93,7 +93,10 @@ export async function placement(item, payload) {
   return { elements, files: [{ id, dataURL, created: Date.now(), mimeType: payload.type }] }
 }
 
-export function placeAssets(api, parts, point) {
+export function placeAssets(api, parts, point, { apiRef, canvasRef, readOnly, t }) {
+  if (!api || api !== apiRef.current || readOnly || api.getAppState().viewModeEnabled) {
+    throw new Error(t('library.readonly'))
+  }
   const state = api.getAppState()
   const center = viewportCoordsToSceneCoords(point ?? {
     clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2,
@@ -114,6 +117,7 @@ export function placeAssets(api, parts, point) {
     appState: { selectedElementIds: Object.fromEntries(added.map(el => [el.id, true])), selectedGroupIds: {}, editingGroupId: null },
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   })
+  canvasRef.current?.querySelector('.excalidraw')?.focus({ preventScroll:true })
 }
 
 const DRAG_TYPE = 'application/x-dsh-canvas-asset'
