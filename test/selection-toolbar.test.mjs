@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { computeSelectionToolbarState } from '../src/client/selection-toolbar.js'
+import { computeSelectionToolbarState, selectionPopoverPosition } from '../src/client/selection-toolbar.js'
+
+test('selection popup follows its trigger independently of drawer height', () => {
+  const bar = { width: 800, height: 600, left: 200, top: 160, barHeight: 34, triggerCenter: 112, popupWidth: 254 }
+  const collapsed = selectionPopoverPosition({ ...bar, popupHeight: 150 })
+  const expanded = selectionPopoverPosition({ ...bar, popupHeight: 240 })
+  assert.deepEqual(expanded, collapsed)
+  assert.equal(expanded.left, -15)
+  assert.equal(expanded.above, false)
+})
+
+test('selection popup flips near the bottom, clamps horizontally and limits height in a short canvas', () => {
+  const bar = { width: 500, height: 320, left: 4, top: 256, barHeight: 34, triggerCenter: 40, popupWidth: 254, popupHeight: 240 }
+  assert.deepEqual(selectionPopoverPosition(bar), { left: 0, above: true, maxHeight: 246 })
+  const right = selectionPopoverPosition({ ...bar, left: 120, triggerCenter: 350, top: 140 })
+  assert.equal(120 + right.left + 254, 496)
+  assert.equal(right.maxHeight, 136)
+  assert.equal(right.above, false)
+})
 
 const baseAppState = (overrides = {}) => ({
   scrollX: 0,

@@ -11,7 +11,7 @@ import { dataUrl } from './asset-transfer.js'
 import { modelKey, nearestRatio, ratios as RATIOS } from './gallery-models.js'
 import { canvasApi } from './api.js'
 import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
-import { computeSelectionToolbarState } from './selection-toolbar.js'
+import { computeSelectionToolbarState, selectionPopoverPosition } from './selection-toolbar.js'
 import { computeBackendSelectorState, PROVIDER_SHORT } from './backend-selector.js'
 import { onThemePreferenceStored, readThemePreference, storeThemePreference } from './theme-preference.js'
 import { emitPosterFontSettingsChange } from './poster-fonts.js'
@@ -1113,26 +1113,43 @@ export function SelectionFloatingBar(props) {
   const prevSigRef = useRef('')
   const barRef = useRef(null)
 
-  // Keep the expanded menu inside the canvas, including after opening details.
+  // Only the capsule determines the toolbar anchor. The popover can resize
+  // independently when details expand or a backend selector finishes loading.
   useLayoutEffect(() => {
     const node = barRef.current
     const canvas = node?.parentElement
-    if (!canvas || activeDrawer !== 'split') return
+    if (!canvas) return
+    const trigger = node.querySelector('.dxc-capsule-btn[aria-expanded="true"]')
+    const popup = node.querySelector('.dxc-ai-inline')
     const fit = () => {
-      const w = canvas.clientWidth
-      const h = canvas.clientHeight
-      const x = Math.max(node.offsetWidth / 2, Math.min(bar.x, w - node.offsetWidth / 2))
-      const top = bar.placement === 'above' ? bar.y - node.offsetHeight : bar.y
-      const y = Math.max(4, Math.min(top, h - node.offsetHeight - 4))
-      node.style.translate = (x - bar.x) + 'px ' + (y - top) + 'px'
+      const width = canvas.clientWidth
+      const height = canvas.clientHeight
+      const bounds = node.getBoundingClientRect()
+      const left = Math.max(4, Math.min(bar.x - bounds.width / 2, width - bounds.width - 4))
+      node.style.left = (left + bounds.width / 2) + 'px'
+      if (!popup || !trigger) return
+      popup.style.maxWidth = Math.max(0, width - 8) + 'px'
+      const button = trigger.getBoundingClientRect()
+      const position = selectionPopoverPosition({
+        width, height, left, top: bar.placement === 'above' ? bar.y - bounds.height : bar.y,
+        barHeight: bounds.height,
+        triggerCenter: button.left + button.width / 2 - node.getBoundingClientRect().left,
+        popupWidth: popup.offsetWidth, popupHeight: popup.offsetHeight,
+      })
+      popup.style.left = position.left + 'px'
+      popup.style.maxHeight = position.maxHeight + 'px'
+      popup.classList.toggle('dxc-ai-inline--above', position.above)
     }
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(node)
     observer.observe(canvas)
+    if (popup) observer.observe(popup)
+    const capsule = node.querySelector('.dxc-selection-capsule')
+    capsule.addEventListener('scroll', fit)
     return () => {
       observer.disconnect()
-      node.style.translate = ''
+      capsule.removeEventListener('scroll', fit)
     }
   }, [activeDrawer, bar])
 
@@ -1279,6 +1296,7 @@ export function SelectionFloatingBar(props) {
         <button
           type="button"
           className="dxc-capsule-btn"
+          aria-expanded={activeDrawer === 'redraw'}
           onClick={() => setActiveDrawer(current => current === 'redraw' ? null : 'redraw')}
           disabled={busy}
         >
@@ -1301,6 +1319,7 @@ export function SelectionFloatingBar(props) {
           <button
             type="button"
             className="dxc-capsule-btn"
+            aria-expanded={activeDrawer === 'upscale'}
             onClick={() => setActiveDrawer(current => current === 'upscale' ? null : 'upscale')}
             disabled={busy}
           >

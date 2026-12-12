@@ -14,6 +14,20 @@ const TOP_SAFE_MARGIN = 58
 const HORIZONTAL_CLAMP_MARGIN = 96
 const BOTTOM_SAFE_MARGIN = 48
 
+/** Position the popup relative to the capsule, without changing its anchor. */
+export function selectionPopoverPosition({ width, height, left, top, barHeight, triggerCenter, popupWidth, popupHeight }) {
+  const inset = 4
+  const gap = 6
+  const below = height - top - barHeight - gap - inset
+  const above = top - gap - inset
+  const x = Math.max(inset, Math.min(left + triggerCenter - popupWidth / 2, width - popupWidth - inset))
+  return {
+    left: x - left,
+    above: popupHeight > below && above > below,
+    maxHeight: Math.max(0, above, below),
+  }
+}
+
 /**
  * Compute floating selection toolbar position and visibility from Excalidraw
  * scene elements and `appState`.
