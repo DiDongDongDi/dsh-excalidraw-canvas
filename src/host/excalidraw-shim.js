@@ -374,7 +374,9 @@ export function restoreElements(elements, _local = null, opts = {}) {
     if (el.type === 'text' && opts?.refreshDimensions === true) {
       const measured = measureText(el.text ?? el.originalText ?? '', el.fontSize ?? 20)
       el.width = measured.width
-      el.height = measured.height
+      el.height = el.customData?.dshSvgText && el.lineHeight
+        ? el.fontSize * el.lineHeight * el.text.split('\n').length
+        : measured.height
       if (el.lineHeight === undefined) el.lineHeight = LINE_HEIGHT
       if (el.autoResize === undefined) el.autoResize = true
     }

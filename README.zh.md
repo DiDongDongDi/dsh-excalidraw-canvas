@@ -213,7 +213,16 @@ groups: [
 
 面板里的 AI 入口走可插拔 **Image Backend**（Gemini Nano Banana 3 / OpenAI 兼容 / 本地 CLI），统一暴露为 `excalidraw_generate_image`（同时支持画布 UI 按钮与 `/excalidraw-design` 自然语言触发）：
 
-- **文字可编辑的分层海报（Layered SVG，`mode: "svg_layering"`）**：调用 Gemini Nano Banana 3 的 `SVG_LAYERING` 能力（优先 `:generateContent`、失败自动回退 `v1beta/interactions`），由纯 Node 解析器拆解为单个混合 **Layer Frame**——`<image>` 底图存入 `.excalidraw-assets/`，相邻矢量图形按 Z 轴三明治合并并保留 `<defs>` 渐变/滤镜，所有 `<text>`/`<tspan>` 转为**可直接双击修改的原生 Excalidraw 文本**；原始未改动 `.svg` 保留在外置资产目录，图层面板头部支持一键「下载原 `.svg`」（可直接导入 Figma / Illustrator）。官方插件设置内置「在线海报字体」（默认按需加载中文网字计划分片字体，单张海报约 20–50 KB，支持切换仅本地或自定义 CSS，离线静默回退）。
+选中图片，点「拆图层」可以选择两种结果。
+
+- **改文字** 会直接调用分层模型，在原图旁生成可编辑稿。双击文字，或选中 Frame 后在左侧「图层」选择标题、价格或规格进行修改。改字无需再次调用模型。「检查底图」仅预览隐藏文字后的画面，便于核对旧字残影，不会改变保存内容。
+- **拆素材** 会把图片和分层说明放入对话草稿，确认发送后再处理。需要保留主体与文字的穿插关系或逐层编写要求时，展开「更多拆分方式」。
+
+选中文字后，侧栏会显示分层 SVG 声明的字体与字重（如有）。画布优先匹配支持的同名字体，缺失时按风格替代。可单独替换这一层的字体。声明值可能来自模型推断，字重也可能近似。
+
+分层结果取决于模型。请核对价格、单位、字形和被遮挡的文字。路径、印在商品上的字和位图里的字无法直接编辑。图层栏下载的原始 SVG 不包含后续画布改动，继续编辑请保留画布文件。
+
+- **文字可编辑的分层海报（Layered SVG，`mode: "svg_layering"`）**：调用 Gemini Nano Banana 3 的 `SVG_LAYERING` 能力（[官方接口](https://aistudio.google.com/docs/image-generation#svg-layering)使用 `v1beta/interactions`，中转服务优先尝试 `:generateContent`），由纯 Node 解析器拆解为单个混合 **Layer Frame**——`<image>` 底图存入 `.excalidraw-assets/`，相邻矢量图形按 Z 轴三明治合并并保留 `<defs>` 渐变/滤镜，将识别出的 `<text>`/`<tspan>` 字段转为**可直接双击修改的原生 Excalidraw 文本**；原始未改动 `.svg` 保留在外置资产目录，图层面板头部支持一键「下载原 `.svg`」（可直接导入 Figma / Illustrator）。官方插件设置内置「在线海报字体」（默认按需加载中文网字计划分片字体，单张海报约 20–50 KB，支持切换仅本地或自定义 CSS，离线静默回退）。
 - **硬遮罩局部重绘（Hard Mask Inpainting，`mode: "inpaint"`）**：直接在画布图片上用画笔圈选/涂抹或画几何形状，一起选中（或选中所在 Frame）后选区悬浮条会自动切换为「局部遮罩重绘」；闭合/近似闭合画笔默认自动填充内部并外扩描边，栅格化为与原图等分辨率的严格二值黑白 PNG 遮罩，遮罩外像素严格锁死不动，`replace` 模式自动清理临时笔迹（支持 `Cmd+Z` 撤销）。
 - **高清放大（Image Upscale，`mode: "upscale"`）**：支持单图一键 `2K` / `4K` 无损构图放大，`.excalidraw-assets/` 中的无损原图保持不动。
 - **原生透明底 RGBA（`transparent: true`）**：Gemini 通道原生传递 `imageConfig.background = "transparent"`，显著提升透明贴纸与素材抠图质量。

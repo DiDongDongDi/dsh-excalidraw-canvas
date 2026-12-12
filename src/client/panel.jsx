@@ -1420,6 +1420,10 @@ function renderPanel(props) {
           dismissGenerationJob(jobId)
           if (latestRef.current.canvas !== jobCanvasKey) {
             flash(t('job.doneOtherCanvas').replace('{canvas}', jobCanvasName))
+          } else if (mode === 'svg_layering' && Number.isInteger(res.editableTextCount)) {
+            flash(res.editableTextCount
+              ? t('layers.ready').replace('{count}', res.editableTextCount)
+              : t('layers.noText'), 'info')
           } else {
             flash(res.summary || t('ai.done'))
           }

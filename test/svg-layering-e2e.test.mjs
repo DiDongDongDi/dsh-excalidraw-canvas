@@ -8,7 +8,7 @@ import { apply } from '../index.js'
 import { callRoute } from './http-plugin.mjs'
 import { blankPng } from '../src/host/excalidraw-image.js'
 import { gcSidecarAssets, readSidecarAsset } from '../src/host/asset-store.js'
-import { DECOMPOSE_MODEL } from '../src/host/image-generator.js'
+import { DECOMPOSE_MODEL, generateLayeredSvg } from '../src/host/image-generator.js'
 
 const SAMPLE_PNG = blankPng()
 const SAMPLE_SVG = `<?xml version="1.0" encoding="UTF-8"?>
@@ -126,6 +126,7 @@ test('excalidraw_generate_image mode="svg_layering" builds editable hybrid Layer
 
   const textEls = children.filter(el => el.type === 'text')
   assert.equal(textEls.length, 2)
+  assert.equal(textEls[0].customData.dshSvgText.field, 'main-title')
   assert.equal(textEls[0].text, '双十二超级大促')
   assert.equal(textEls[0].fontFamily, 7)
   assert.equal(textEls[1].text, '限时直降 · 满 300 减 50')
@@ -232,6 +233,7 @@ test('image-to-SVG auto-infers 4:3 aspectRatio + HIGH thinkingConfig, and excali
     reference: { elementId: 'img-bg' },
   })
   assert.equal(conv.status, 200, conv.body.summary)
+  assert.equal(conv.body.editableTextCount, 2)
   assert.equal(stub.requests[0].body.generationConfig.imageConfig.aspectRatio, '4:3')
   assert.equal(stub.requests[0].body.generationConfig.thinkingConfig.thinkingLevel, 'HIGH')
   const afterConv = JSON.parse(await readFile(join(workspace, 'excalidraw', 'golden-gate.excalidraw'), 'utf8'))
@@ -269,4 +271,32 @@ test('image-to-SVG auto-infers 4:3 aspectRatio + HIGH thinkingConfig, and excali
   assert.equal(posterChildren[1].fontFamily, 7)
   assert.equal(posterChildren[2].type, 'image')
   assert.equal(posterChildren[2].customData?.dshImage?.layerId, 'L3')
+})
+
+test('official SVG request follows the single-turn Interactions contract and separates preview from SVG', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, body:JSON.parse(init.body), headers:init.headers })
+    return Response.json({ steps:[{ type:'model_output', content:[
+      { type:'image', mime_type:'image/png', data:SAMPLE_PNG.toString('base64') },
+      { type:'image', mime_type:'image/svg+xml', data:Buffer.from(SAMPLE_SVG).toString('base64') },
+    ] }] })
+  })
+  const result = await generateLayeredSvg({
+    backend:{ provider:'gemini', baseUrl:'https://generativelanguage.googleapis.com/v1beta/', apiKey:'test' },
+    references:[{ bytes:SAMPLE_PNG, mimeType:'image/png' }], aspectRatio:'4:5',
+  })
+  assert.equal(calls.length, 1)
+  const { url, body, headers } = calls[0]
+  assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/interactions')
+  assert.equal(headers['Api-Revision'], '2026-05-20')
+  assert.equal(body.model, 'gemini-nano-banana-3')
+  assert.deepEqual(body.response_modalities, ['text','image'])
+  assert.deepEqual(body.generation_config.image_config, { task:'svg_layering' })
+  assert.deepEqual(body.response_format, { type:'image', aspect_ratio:'4:5', image_size:'2K' })
+  assert.equal(body.input[0].type, 'image')
+  assert.match(body.input[1].text, /verbatim/)
+  assert.match(body.input[1].text, /ghost lettering/)
+  assert.equal(result.svgBytes.toString(), SAMPLE_SVG)
+  assert.deepEqual(result.previewBytes, SAMPLE_PNG)
 })

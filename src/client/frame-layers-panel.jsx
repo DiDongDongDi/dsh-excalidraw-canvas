@@ -14,10 +14,10 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CaptureUpdateAction } from '@excalidraw/excalidraw'
+import { CaptureUpdateAction, exportToBlob, FONT_FAMILY, restoreElements } from '@excalidraw/excalidraw'
 import { findActionButtons, InspectorDownload } from './inspector-download.jsx'
 import { DownloadIcon, EyeIcon, EyeOffIcon, GripIcon, LayersIcon, LockIcon, UnlockIcon } from './icons.jsx'
-import { reorderFrameLayer, resolveActiveFrame, toggleLayerLock, toggleLayerVisibility } from './frame-layers.js'
+import { editFrameText, reorderFrameLayer, resolveActiveFrame, toggleLayerLock, toggleLayerVisibility } from './frame-layers.js'
 
 const POLL_MS = 80
 const DRAG_THRESHOLD_PX = 4
@@ -63,12 +63,121 @@ function frameSignature(state) {
   const parts = [
     state.frame.id,
     state.frame.name,
+    state.frame.locked,
+    ...state.layers.filter(l => l.type === 'text').map(l => JSON.stringify([l.id,l.role,l.value,l.overflow,l.fontFamily,l.svgText?.originalFontFamily,l.svgText?.originalFontWeight])),
     state.frame.svgSource?.assetPath ?? '',
     state.frameSelected ? '1' : '0',
     state.selectedIds.join(','),
     state.layers.map(l => `${l.id}:${l.label}:${l.fileId ?? ''}:${l.hidden ? 1 : 0}:${l.locked ? 1 : 0}:${l.selected ? 1 : 0}`).join('|'),
   ]
   return parts.join('::')
+}
+
+function fieldLabel(layer, t) {
+  return layer.role ? t('layers.' + layer.role) + ' · ' + layer.value.slice(0, 24) : layer.label
+}
+
+// Render a snapshot only. Never toggle layer visibility in the saved scene.
+function PlatePreview({ frameId, apiRef, t, close }) {
+  const dialog = useRef(null)
+  const [url, setUrl] = useState(null)
+  useEffect(() => {
+    const node = dialog.current
+    node.showModal()
+    let disposed = false
+    let src
+    const render = async () => {
+      const api = apiRef.current
+      const elements = api.getSceneElements()
+      const frame = elements.find(el => el.id === frameId)
+      const art = elements.filter(el => el.frameId === frameId && el.type !== 'text' && el.opacity > 0)
+      if (!frame || !art.length || art.some(el => el.type === 'image' && !api.getFiles()[el.fileId])) {
+        throw new Error('Missing artwork')
+      }
+      const scale = 1600 / Math.max(frame.width, frame.height, 1)
+      const blob = await exportToBlob({
+        elements: [...art, frame], files: api.getFiles(), exportingFrame: frame, exportPadding: 0,
+        mimeType: 'image/png', appState: { exportBackground: false, exportWithDarkMode: false,
+          frameRendering: { enabled: true, name: false, outline: false, clip: true } },
+        getDimensions: () => ({ width: Math.max(1, Math.round(frame.width * scale)),
+          height: Math.max(1, Math.round(frame.height * scale)), scale }),
+      })
+      if (disposed) return
+      src = URL.createObjectURL(blob)
+      setUrl(src)
+    }
+    void render().catch(() => { if (!disposed) setUrl('') })
+    return () => {
+      disposed = true
+      node.close()
+      if (src) URL.revokeObjectURL(src)
+    }
+  }, [apiRef, frameId])
+
+  return <dialog ref={dialog} className="dxc-plate" aria-label={t('layers.plate')}
+    onCancel={close} onKeyDown={e => e.stopPropagation()} onClick={e => { if (e.target === dialog.current) close() }}>
+    <header>{t('layers.plate')}<button type="button" aria-label={t('layers.close')} onClick={close}>×</button></header>
+    {url ? <img src={url} alt={t('layers.plate')} /> : <span>{url === '' ? t('layers.plateFailed') : '…'}</span>}
+    <p>{t('layers.plateHint')}</p>
+  </dialog>
+}
+
+function TextInput({ layer, apiRef, frameId, t, syncNow }) {
+  const [draft, setDraft] = useState(layer.value)
+  const composing = useRef(false)
+  useEffect(() => {
+    if (!composing.current) setDraft(layer.value)
+  }, [layer.value])
+
+  const apply = (value, family) => {
+    const api = apiRef.current
+    const state = api?.getAppState()
+    if (!state?.selectedElementIds?.[layer.id] || state.editingTextElement || state.viewModeEnabled) return
+    const elements = api.getSceneElementsIncludingDeleted()
+    const next = editFrameText(elements, frameId, layer.id, value, el =>
+      restoreElements([el], null, { repairBindings: true, refreshDimensions: true })[0], family)
+    if (next === elements) return
+    api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+    syncNow()
+  }
+
+  const source = layer.svgText?.originalFontFamily
+  const sourceName = source?.split(',')[0].trim().replace(/^['"]|['"]$/g, '')
+  const matched = sourceName && Object.entries(FONT_FAMILY).some(([name, id]) =>
+    id === layer.fontFamily && name.toLowerCase() === sourceName.toLowerCase())
+  const fontInfo = [sourceName, layer.svgText?.originalFontWeight].filter(Boolean).join(' · ')
+  return <>
+    <textarea rows={2} aria-label={t('layers.edit')} value={draft}
+      placeholder={t('layers.emptyText')}
+      onCompositionStart={() => { composing.current = true }}
+      onCompositionEnd={e => { composing.current = false; apply(e.currentTarget.value) }}
+      onChange={e => {
+        setDraft(e.target.value)
+        if (!composing.current) apply(e.target.value)
+      }}
+      onBlur={() => { if (!draft.trim()) setDraft(layer.value) }}
+      onKeyDown={e => {
+        e.stopPropagation()
+        if (!composing.current && e.key === 'Escape') e.currentTarget.blur()
+      }}
+      onCopy={e => e.stopPropagation()} onCut={e => e.stopPropagation()} onPaste={e => e.stopPropagation()} />
+    {layer.svgText && <>
+      {fontInfo && <div className="dxc-font-info" title={source}>
+        {t('layers.svgFont')} {fontInfo}
+      </div>}
+      <label>
+        <span>{t(sourceName && !matched ? 'layers.fontSubstitute' : 'layers.font')}</span>
+        <select aria-label={t('layers.font')} value={layer.fontFamily}
+          onKeyDown={e => e.stopPropagation()}
+          onChange={e => apply(layer.value, Number(e.target.value))}>
+          {Object.entries(FONT_FAMILY).map(([name, id]) => <option key={id} value={id}>
+            {name}{[6, 7, 9].includes(id) ? ' · ' + t('layers.font' + id) : ''}
+          </option>)}
+        </select>
+      </label>
+    </>}
+    {layer.overflow && <small role="status">{t('layers.overflow')}</small>}
+  </>
 }
 
 /**
@@ -79,6 +188,7 @@ export function FrameLayersPanel(props) {
   const { apiRef, canvasRef, t, target = null, sessionId = undefined } = props
   const [active, setActive] = useState(null)
   const [portalHost, setPortalHost] = useState(null)
+  const [preview, setPreview] = useState(null)
   const [actionsHost, setActionsHost] = useState(null)
   const [drag, setDrag] = useState(null) // { id, fromIndex, overIndex } | null
   const listRef = useRef(null)
@@ -119,6 +229,7 @@ export function FrameLayersPanel(props) {
     if (sig !== sigRef.current) {
       sigRef.current = sig
       setActive(next)
+      if (!next || activeRef.current?.frame.id !== next.frame.id) setPreview(null)
     }
     if (!next) {
       if (hostRef.current.host !== null) detachHost()
@@ -326,6 +437,8 @@ export function FrameLayersPanel(props) {
   const disabled = props.downloading || !active.layers.length
   const downloadFrame = () => props.onDownload(active.frame.id)
 
+  const fields = active.layers.filter(l => l.type === 'text' && !l.hidden && !l.locked)
+  const selected = active.selectedIds.length === 1 && fields.find(l => l.selected)
   const content = (
     <div
       className="dxc-frame-layers"
@@ -348,6 +461,11 @@ export function FrameLayersPanel(props) {
           <span className="dxc-frame-layers-title">{active.frame.name}</span>
           <span className="dxc-frame-layers-count">{active.layers.length}</span>
         </button>
+        {active.layers.some(l => l.type === 'text') && active.layers.some(l => l.type === 'image' && !l.hidden) && (
+          <button type="button" className="dxc-frame-svg-btn" onClick={() => setPreview(active.frame.id)}>
+            {t('layers.plate')}
+          </button>
+        )}
         {active.frame.svgSource?.assetPath && (
           <button
             type="button"
@@ -362,6 +480,23 @@ export function FrameLayersPanel(props) {
         )}
       </div>
 
+      {preview === active.frame.id && <PlatePreview apiRef={apiRef} frameId={preview} t={t} close={() => setPreview(null)} />}
+      {!active.frame.locked && fields.length > 0 && (active.frameSelected || selected) && (
+        <div className="dxc-frame-copy">
+          <label>
+            <span>{t('layers.copy')} · {fields.length}</span>
+            <select aria-label={t('layers.pickText')} value={selected?.id || ''}
+              onKeyDown={e => e.stopPropagation()} onChange={e => selectLayer(e.target.value)}>
+              <option disabled value="">{t('layers.pickText')}</option>
+              {fields.map(l => <option value={l.id} key={l.id}>{fieldLabel(l, t)}</option>)}
+            </select>
+          </label>
+          {selected && <TextInput key={selected.id} layer={selected} frameId={active.frame.id}
+            apiRef={apiRef} t={t} syncNow={syncNow} />}
+        </div>
+      )}
+      {active.frame.svgSource && !active.layers.some(l => l.type === 'text') &&
+        <div className="dxc-frame-layers-empty">{t('layers.noText')}</div>}
       {active.layers.length === 0 ? (
         <div className="dxc-frame-layers-empty">{t('layers.empty')}</div>
       ) : (
@@ -402,7 +537,7 @@ export function FrameLayersPanel(props) {
                     {typeGlyph(layer.type)}
                   </span>
                 )}
-                <span className="dxc-layer-name" title={layer.label}>{layer.label}</span>
+                <span className="dxc-layer-name" title={fieldLabel(layer, t)}>{fieldLabel(layer, t)}</span>
                 <span className="dxc-layer-actions">
                   <button
                     type="button"

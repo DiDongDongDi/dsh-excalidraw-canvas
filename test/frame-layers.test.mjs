@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  editFrameText,
   isLayerHidden,
   normalizeFrameChildrenOrder,
   reorderFrameLayer,
@@ -191,4 +192,51 @@ test('imageElements places each Layer Frame after its children to satisfy Excali
   const img2Idx = built.findIndex(e => e.id === 'img-2')
   const frameIdx = built.findIndex(e => e.id === 'fr-1')
   assert.ok(img1Idx >= 0 && img2Idx > img1Idx && frameIdx > img2Idx, `expected [img-1, img-2, fr-1], got ${built.map(e => e.id)}`)
+})
+
+test('inspector edits preserve alignment, frame, style, siblings and original text for re-editing', () => {
+  const frame = { type:'frame', id:'f', x:0, y:0, width:180, height:200 }
+  const price = { type:'text', id:'p', frameId:'f', text:'¥39', x:60, y:10, width:60, height:30,
+    textAlign:'center', strokeColor:'#ae1234', customData:{ dshSvgText:{ field:'price' } } }
+  const scene = [price, frame]
+  const measure = el => ({ text:el.text, width:200, height:30 })
+  const next = editFrameText(scene, 'f', 'p', '¥109.90', measure)
+  assert.equal(price.text, '¥39')
+  assert.equal(next[1], frame)
+  assert.equal(next[0].originalText, '¥109.90')
+  assert.equal(next[0].x, -10)
+  assert.equal(next[0].strokeColor, price.strokeColor)
+  assert.equal(next[0].frameId, 'f')
+  const active = resolveActiveFrame(next, { selectedElementIds:{ p:true } })
+  assert.equal(active.layers[0].role, 'price')
+  assert.equal(active.layers[0].overflow, true)
+  assert.equal(active.layers[0].value, '¥109.90')
+  const right = editFrameText([{ ...price, textAlign:'right' }, frame], 'f', 'p', '¥100', measure)
+  assert.equal(right[0].x + right[0].width, 120)
+})
+
+test('text inspector ignores protected layers, stale selections and empty draft text', () => {
+  const frame = { type:'frame', id:'f' }
+  const layer = { type:'text', id:'t', frameId:'f', text:'x' }
+  for (const patch of [{ locked:true }, { opacity:0 }, { isDeleted:true }, { frameId:'else' }, { containerId:'bound' }]) {
+    const scene = [{ ...layer, ...patch }, frame]
+    assert.equal(editFrameText(scene, 'f', 't', 'y', assert.fail), scene)
+  }
+  const scene = [layer, frame]
+  assert.equal(editFrameText(scene, 'f', 't', ' ', assert.fail), scene)
+})
+
+test('font substitution affects only the target and keeps the source request and center', () => {
+  const text = { type:'text', id:'p', frameId:'f', text:'¥68', fontFamily:7, x:30, y:50,
+    width:100, height:40, textAlign:'center', customData:{ dshSvgText:{ originalFontFamily:'Inter', originalFontWeight:'700' } } }
+  const scene = [text, { ...text, id:'other' }, { type:'frame', id:'f' }]
+  const next = editFrameText(scene, 'f', 'p', '¥68', el => {
+    assert.equal(el.fontFamily, 6)
+    return { text:el.text, width:80, height:40 }
+  }, 6)
+  assert.equal(next[0].x, 40)
+  assert.equal(next[0].fontFamily, 6)
+  assert.equal(next[1], scene[1])
+  assert.equal(next[1].fontFamily, 7)
+  assert.equal(next[0].customData.dshSvgText.originalFontFamily, 'Inter')
 })

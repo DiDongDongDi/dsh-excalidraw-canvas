@@ -40,6 +40,43 @@ export function isLayerHidden(el) {
   return el.opacity === 0
 }
 
+/** Only infer a role from a supplied field id, never from arbitrary copy. */
+export function textRole(el) {
+  const field = String(el.customData?.dshSvgText?.field || el.customData?.dshImage?.layerId || '').toLowerCase()
+  if (/subtitle|sub[-_ ]?(title|copy|head)|副标题/.test(field)) return 'subtitle'
+  if (/headline|title|主标题/.test(field)) return 'title'
+  if (/price|售价|价格/.test(field)) return 'price'
+  if (/spec|规格|参数/.test(field)) return 'spec'
+  if (/badge|角标/.test(field)) return 'badge'
+  if (/caption|footnote|说明/.test(field)) return 'caption'
+  if (/cta|button|按钮/.test(field)) return 'cta'
+  return ''
+}
+
+// Keep the top-left, top-center or top-right anchor fixed even on rotated copy.
+export function editFrameText(elements, frameId, id, value, measure, family) {
+  const el = elements.find(item => item.id === id)
+  const frame = elements.find(item => item.id === frameId && item.type === 'frame')
+  if (!frame || frame.locked || frame.isDeleted || !el || el.frameId !== frameId ||
+      el.type !== 'text' || el.containerId || el.isDeleted || el.locked || isLayerHidden(el) ||
+      !value.trim()) return elements
+  const fontFamily = family ?? el.fontFamily
+  if (value === (el.originalText ?? el.text) && fontFamily === el.fontFamily) return elements
+  const { width, height, text } = measure({ ...el, originalText: value, text: value, fontFamily })
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !text) return elements
+  const dw = width - el.width
+  const dh = height - el.height
+  const offset = el.textAlign === 'center' ? 0 : el.textAlign === 'right' ? -dw / 2 : dw / 2
+  const cos = Math.cos(el.angle || 0)
+  const sin = Math.sin(el.angle || 0)
+  const next = bumpElement(el, {
+    text, originalText: value, width, height, fontFamily,
+    x: el.x + offset * cos - dh / 2 * sin - dw / 2,
+    y: el.y + offset * sin + dh / 2 * cos - dh / 2,
+  })
+  return elements.map(item => item === el ? next : item)
+}
+
 /** Build a short human-readable label for a layer element inside a frame. */
 export function describeLayerElement(el, boundTextByContainer, indexInType) {
   const imgMeta = el.customData?.dshImage
@@ -152,6 +189,14 @@ export function resolveActiveFrame(elements, appState) {
       id: el.id,
       type: el.type,
       label: describeLayerElement(el, boundTextByContainer, count),
+      ...(el.type === 'text' ? {
+        value: el.originalText ?? el.text ?? '',
+        role: textRole(el),
+        fontFamily: el.fontFamily,
+        svgText: el.customData?.dshSvgText,
+        overflow: !el.angle && (el.x < frame.x - 1 || el.y < frame.y - 1 ||
+          el.x + el.width > frame.x + frame.width + 1 || el.y + el.height > frame.y + frame.height + 1),
+      } : {}),
       fileId: el.type === 'image' && typeof el.fileId === 'string' ? el.fileId : null,
       hidden: isLayerHidden(el),
       locked: el.locked === true,
@@ -165,6 +210,7 @@ export function resolveActiveFrame(elements, appState) {
   return {
     frame: {
       id: frame.id,
+      locked: frame.locked === true,
       name: typeof frame.name === 'string' && frame.name.trim() !== '' ? frame.name.trim() : 'Frame',
       svgSource: frame.customData?.dshSvgSource && typeof frame.customData.dshSvgSource === 'object'
         ? frame.customData.dshSvgSource

@@ -6,7 +6,7 @@
  *
  * @module dsh-excalidraw-canvas/client/ai-controls
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { dataUrl } from './asset-transfer.js'
 import { modelKey, nearestRatio, ratios as RATIOS } from './gallery-models.js'
 import { canvasApi } from './api.js'
@@ -1111,6 +1111,30 @@ export function SelectionFloatingBar(props) {
   const [imageConfig, setImageConfig] = useState(null)
   const [busy, setBusy] = useState(false)
   const prevSigRef = useRef('')
+  const barRef = useRef(null)
+
+  // Keep the expanded menu inside the canvas, including after opening details.
+  useLayoutEffect(() => {
+    const node = barRef.current
+    const canvas = node?.parentElement
+    if (!canvas || activeDrawer !== 'split') return
+    const fit = () => {
+      const w = canvas.clientWidth
+      const h = canvas.clientHeight
+      const x = Math.max(node.offsetWidth / 2, Math.min(bar.x, w - node.offsetWidth / 2))
+      const top = bar.placement === 'above' ? bar.y - node.offsetHeight : bar.y
+      const y = Math.max(4, Math.min(top, h - node.offsetHeight - 4))
+      node.style.translate = (x - bar.x) + 'px ' + (y - top) + 'px'
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(node)
+    observer.observe(canvas)
+    return () => {
+      observer.disconnect()
+      node.style.translate = ''
+    }
+  }, [activeDrawer, bar])
 
   useEffect(() => {
     if (activeDrawer !== 'redraw') return undefined
@@ -1246,6 +1270,7 @@ export function SelectionFloatingBar(props) {
 
   return (
     <div
+      ref={barRef}
       className={`dxc-selection-bar ${bar.placement === 'below' ? 'dxc-selection-bar--below' : ''}`}
       style={{ left: `${bar.x}px`, top: `${bar.y}px` }}
       onPointerDown={e => e.stopPropagation()}
@@ -1264,6 +1289,7 @@ export function SelectionFloatingBar(props) {
           <button
             type="button"
             className="dxc-capsule-btn"
+            aria-expanded={activeDrawer === 'split'}
             onClick={() => setActiveDrawer(current => current === 'split' ? null : 'split')}
             disabled={busy}
           >
@@ -1337,47 +1363,32 @@ export function SelectionFloatingBar(props) {
       )}
 
       {activeDrawer === 'split' && bar.singleImageId !== null && (
-        <div className="dxc-ai-inline" style={{ width: '256px' }}>
-          {onSplit3dPoster && (
-            <button
-              type="button"
-              className="dxc-button dxc-primary"
-              disabled={busy}
-              onClick={() => { setActiveDrawer(null); void onSplit3dPoster(bar.singleImageId) }}
-            >
-              {t('ai.split3dPoster')}
-            </button>
-          )}
+        <div className="dxc-ai-inline dxc-split">
           {onConvertToSvg && (
-            <button
-              type="button"
-              className="dxc-button"
-              disabled={busy}
-              onClick={() => {
-                const imageId = bar.singleImageId
-                setActiveDrawer(null)
-                void onConvertToSvg(imageId)
-              }}
-            >
-              {t('ai.convertToSvg')}
+            <button type="button" disabled={busy} className="dxc-split-choice"
+              onClick={() => { setActiveDrawer(null); void onConvertToSvg(bar.singleImageId) }}>
+              <span aria-hidden="true" className="dxc-split-type">T</span>
+              <strong>{t('ai.convertToSvg')}</strong><span>{t('ai.direct')}</span>
+              <small>{t('ai.editHint')}</small>
             </button>
           )}
-          <button
-            type="button"
-            className="dxc-button"
-            disabled={busy}
-            onClick={() => { setActiveDrawer(null); void onSplitLayers(bar.singleImageId) }}
-          >
-            {t('ai.splitAuto')}
+          <button type="button" disabled={busy} className="dxc-split-choice"
+            onClick={() => { setActiveDrawer(null); void onSplitLayers(bar.singleImageId) }}>
+            <LayersIcon size={16} />
+            <strong>{t('ai.splitAuto')}</strong><span>{t('ai.inChat')}</span>
+            <small>{t('ai.materialHint')}</small>
           </button>
-          <button
-            type="button"
-            className="dxc-button"
-            disabled={busy}
-            onClick={() => { setActiveDrawer(null); onOpenCustomLayers(bar.singleImageId) }}
-          >
-            {t('ai.splitManual')}
-          </button>
+          <details>
+            <summary>{t('ai.splitMore')}</summary>
+            {onSplit3dPoster && <button type="button" disabled={busy}
+              onClick={() => { setActiveDrawer(null); void onSplit3dPoster(bar.singleImageId) }}>
+              {t('ai.split3dPoster')}
+            </button>}
+            <button type="button" disabled={busy}
+              onClick={() => { setActiveDrawer(null); onOpenCustomLayers(bar.singleImageId) }}>
+              {t('ai.splitManual')}
+            </button>
+          </details>
         </div>
       )}
 

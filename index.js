@@ -3622,8 +3622,9 @@ export async function apply(ctx, config) {
         removeIds,
       }, config.applyTimeoutMs, session)
 
-      const textCount = parsedSvg.layers.filter(l => l.kind === 'text').length
-      const visualCount = parsedSvg.layers.length - textCount
+      const texts = parsedSvg.layers.filter(l => l.kind === 'text')
+      const textCount = texts.filter(l => l.opacity > 0 && l.text.trim()).length
+      const visualCount = parsedSvg.layers.length - texts.length
       const profileNote = resolvedBackend?.profile
         ? ` via profile "${resolvedBackend.profile}" (gemini/${generated.model ?? backend.model})`
         : ''
@@ -3635,6 +3636,7 @@ export async function apply(ctx, config) {
       return {
         applied: desc.applied,
         summary: desc.summary,
+        editableTextCount: textCount,
         placed: [{
           index: 0,
           fileId: svgPlan.files[0]?.id ?? savedRawSvg.fileId,

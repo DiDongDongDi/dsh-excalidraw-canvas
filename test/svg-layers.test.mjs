@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { blankPng } from '../src/host/excalidraw-image.js'
-import { mapSvgFontFamily, parseSvgToLayers } from '../src/host/svg-layers.js'
+import { buildLayeredSvgPlacements, mapSvgFontFamily, parseSvgToLayers } from '../src/host/svg-layers.js'
 import { imageSkeletonPlan } from '../src/client/image-skeletons.js'
 
 const SAMPLE_PNG_B64 = blankPng().toString('base64')
 
 test('mapSvgFontFamily maps poster typography weights and families to Excalidraw font slots', () => {
+  assert.equal(mapSvgFontFamily('"Nunito", sans-serif', '700'), 6)
+  assert.equal(mapSvgFontFamily('Comic Shanns', '400'), 8)
+  assert.equal(mapSvgFontFamily('思源宋体', '400'), 9)
   assert.equal(mapSvgFontFamily('PingFang SC, sans-serif', '700'), 7)
   assert.equal(mapSvgFontFamily('Impact, display', 'normal'), 7)
   assert.equal(mapSvgFontFamily('Noto Sans SC, Helvetica, sans-serif', '400'), 6)
@@ -163,4 +166,36 @@ test('parseSvgToLayers splits multi-style <tspan> children (headline + small sub
   assert.equal(parsed.layers[2].fontSize, 24)
   assert.equal(parsed.layers[3].kind, 'raster')
   assert.equal(parsed.layers[3].label, 'foreground-subject')
+})
+
+test('poster fields keep their columns, currency, inherited style and paragraph spacing', () => {
+  const parsed = parseSvgToLayers('<svg viewBox="0 0 600 800">' +
+    '<style>.amount { font-family: 宋体; font-size: 40px; fill: #995511 } #price { text-anchor: middle }</style>' +
+    '<text id="price" class="amount" x="50%" y="20%"><tspan>¥</tspan><tspan>39.90</tspan></text>' +
+    '<text font-size="20" x="12" y="300"><tspan id="spec-label" x="48">净重</tspan><tspan id="spec-value" x="200">2.5 kg</tspan></text>' +
+    '<text font-size="20" x="48" y="420"><tspan x="48">山野脆红</tspan><tspan x="48" dy="1.5em">新果上市</tspan></text></svg>')
+  const [price, name, value, paragraph] = parsed.layers
+  assert.equal(price.text, '¥39.90')
+  assert.equal(price.anchorX, 300)
+  assert.equal(price.textAlign, 'center')
+  assert.equal(price.strokeColor, '#995511')
+  assert.equal(price.fontSize, 40)
+  assert.equal(price.fontFamily, 9)
+  assert.equal(name.x, 48)
+  assert.equal(value.x, 200)
+  assert.equal(name.y, value.y)
+  assert.equal(value.svgMeta.field, 'spec-value')
+  assert.equal(paragraph.text, '山野脆红\n新果上市')
+  assert.equal(paragraph.lineHeight, 1.5)
+  const plan = buildLayeredSvgPlacements({ parsed, origin: { x:0, y:0 }, displayHeight:400 })
+  const child = imageSkeletonPlan(plan.placements, plan.frames).imageSkeletons[3]
+  assert.equal(child.lineHeight, 1.5)
+  assert.equal(child.height, 30)
+})
+
+test('mixed content keeps separate positioned fields and preserves inline words', () => {
+  const { layers } = parseSvgToLayers('<svg><text x="50" y="80">Origin <tspan>blend</tspan><tspan x="200" dx="5">¥68</tspan></text></svg>')
+  assert.deepEqual(layers.map(l => l.text), ['Origin blend', '¥68'])
+  assert.equal(layers[1].x, 205)
+  assert.equal(layers[1].y, layers[0].y)
 })

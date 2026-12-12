@@ -165,6 +165,13 @@ function parseSvgNumber(val, fallback = NaN) {
   return num
 }
 
+// Preserve the first declared family when the editor already supports it.
+// Never remap a shared font slot to a single poster's requested font.
+const nativeFamilies = new Map([
+  ['virgil', 1], ['helvetica', 2], ['cascadia', 3], ['excalifont', 5],
+  ['nunito', 6], ['lilita one', 7], ['comic shanns', 8], ['liberation sans', 9],
+])
+
 /**
  * Map SVG typography (`font-family` + `font-weight`) to Excalidraw v0.18
  * built-in `FONT_FAMILY` slots:
@@ -177,13 +184,16 @@ function parseSvgNumber(val, fallback = NaN) {
 export function mapSvgFontFamily(fontFamily = '', fontWeight = '') {
   const family = String(fontFamily ?? '').toLowerCase()
   const weight = String(fontWeight ?? '').toLowerCase().trim()
+  const primary = family.split(',')[0].trim().replace(/^['"]|['"]$/g, '')
+  const exact = nativeFamilies.get(primary)
+  if (exact) return exact
   const numericWeight = Number(weight)
   const isBold = weight === 'bold' || weight === 'bolder' || (Number.isFinite(numericWeight) && numericWeight >= 600)
 
   if (/mono|courier|consolas|fira\s*code|jetbrains|menlo|cascadia/i.test(family)) return 3
-  if (/cursive|script|brush|hand|comic|kaiti|kai|xingkai|huawenxingkai|excalifont|xiaolai|virgil/i.test(family)) return 5
-  if (/display|impact|anton|bebas|oswald|lilita|poster|black|heavy|zcool|hanyi|douyin|biaoti/i.test(family)) return 7
-  if (/serif|georgia|times|garamond|playfair|songti|simsun|mingliu|noto\s*serif|source\s*han\s*serif/i.test(family) && !/sans-serif/i.test(family)) {
+  if (/cursive|script|brush|hand|comic|kaiti|楷体|行书|毛笔|kai|xingkai|huawenxingkai|excalifont|xiaolai|virgil/i.test(family)) return 5
+  if (/display|impact|anton|bebas|oswald|lilita|poster|black|heavy|zcool|hanyi|douyin|biaoti|粗黑|标题黑/i.test(family)) return 7
+  if (/serif|georgia|times|garamond|playfair|songti|simsun|mingliu|宋体|明朝|思源宋|noto\s*serif|source\s*han\s*serif/i.test(family) && !/sans-serif/i.test(family)) {
     return 9
   }
   if (isBold) return 7
@@ -375,7 +385,10 @@ function subtreeContainsSpecial(node) {
 /** Merge inherited presentation state with an element's attributes and inline style. */
 function mergeState(parentState, node) {
   const attrs = node.attrs ?? {}
-  const style = parseInlineStyle(attrs.style)
+  const style = {}
+  for (const name of (attrs.class || '').split(/\s+/)) Object.assign(style, parentState.rules.get('.' + name))
+  if (attrs.id) Object.assign(style, parentState.rules.get('#' + attrs.id))
+  Object.assign(style, parseInlineStyle(attrs.style))
   const pick = (name) => style[name] ?? attrs[name]
   const localTransform = parseTransform(attrs.transform)
   const matrix = mulMatrix(parentState.matrix, localTransform)
@@ -385,10 +398,11 @@ function mergeState(parentState, node) {
   const opacity = Number.isFinite(ownOpacity) ? parentState.opacity * ownOpacity : parentState.opacity
 
   const fontSizeRaw = pick('font-size')
-  const parsedFontSize = parseSvgNumber(fontSizeRaw, NaN)
+  const parsedFontSize = typeLength(fontSizeRaw, parentState.fontSize, NaN)
 
   return {
     matrix,
+    rules: parentState.rules,
     opacity,
     fill: pick('fill') ?? parentState.fill,
     stroke: pick('stroke') ?? parentState.stroke,
@@ -403,117 +417,89 @@ function mergeState(parentState, node) {
   }
 }
 
-/** Extract clean multi-line text content and optional first-span attributes from a `<text>` node. */
-function extractTextRuns(textNode) {
-  const lines = []
-  let current = ''
-  let firstTspanAttrs = null
-  let sawTspan = false
-
-  const flush = () => {
-    lines.push(current)
-    current = ''
-  }
-
-  const walk = (node, depth) => {
-    for (const child of node.children ?? []) {
-      if (child.kind === 'text') {
-        const cleaned = decodeEntities(child.text).replace(/\s+/g, ' ')
-        if (cleaned.trim() === '' && depth === 0) continue
-        current += cleaned
-        continue
-      }
-      if (child.kind === 'element' && child.tag === 'tspan') {
-        if (firstTspanAttrs === null) firstTspanAttrs = child.attrs ?? {}
-        const dy = parseSvgNumber(child.attrs?.dy, 0)
-        const hasExplicitY = child.attrs?.y !== undefined && child.attrs.y !== ''
-        if (sawTspan && (dy > 0 || hasExplicitY) && current.trim() !== '') {
-          flush()
-        }
-        sawTspan = true
-        walk(child, depth + 1)
+// SVG generators often put title and price typography in simple class rules.
+// Only read local declarations. No external stylesheet loads or CSS execution.
+function textStyles(markup) {
+  const rules = new Map()
+  for (const [, css] of markup.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    for (const [, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      for (const key of selectors.split(',').map(s => s.trim())) {
+        if (/^[.#][\w-]+$/.test(key)) rules.set(key, { ...rules.get(key), ...parseInlineStyle(body) })
       }
     }
   }
-  walk(textNode, 0)
-  if (current.trim() !== '' || lines.length === 0) flush()
-
-  const trimmedLines = lines.map(line => line.trim()).filter((line, idx, arr) => line !== '' || (idx > 0 && idx < arr.length - 1))
-  return {
-    text: trimmedLines.join('\n').trim(),
-    firstTspanAttrs,
-  }
+  return rules
 }
 
-/**
- * Split a `<text>` element into one or more logical text entries:
- * - Uniformly styled multi-line `<tspan>` blocks stay combined as a single
- *   multi-line Excalidraw text element.
- * - Distinctly styled `<tspan>` children (e.g. a bold Chinese headline + small
- *   English subtitle with different `font-size`, `fill`, or explicit `y`) split
- *   into separate editable Excalidraw text elements so each keeps its exact
- *   size, color, and position!
- */
-function extractTextEntries(textNode, textState, viewBox) {
-  const tspans = (textNode.children ?? []).filter(c => c.kind === 'element' && c.tag === 'tspan')
-  const hasDirectText = (textNode.children ?? []).some(c => c.kind === 'text' && decodeEntities(c.text).trim() !== '')
-  if (tspans.length >= 2 && !hasDirectText) {
-    const spanStates = tspans.map(sp => ({
-      node: sp,
-      state: mergeState(textState, sp),
-      text: extractTextRuns(sp).text,
-      hasExplicitY: sp.attrs?.y !== undefined && sp.attrs.y !== '',
-    })).filter(entry => entry.text !== '')
+function spanCopy(node) {
+  return node.children.map(c => c.kind === 'text' ? decodeEntities(c.text) :
+    c.tag === 'tspan' ? spanCopy(c) : '').join('').replace(/\s+/g, ' ')
+}
 
-    if (spanStates.length >= 2) {
-      const first = spanStates[0]
-      const hasStyleOrPosSplit = spanStates.some((entry, idx) => (
-        idx > 0 && (
-          Math.abs(entry.state.fontSize - first.state.fontSize) > 1
-          || normalizeTextColor(entry.state.fill) !== normalizeTextColor(first.state.fill)
-          || entry.state.fontWeight !== first.state.fontWeight
-          || entry.hasExplicitY
-        )
-      ))
-      if (hasStyleOrPosSplit) {
-        const baseX = parseSvgNumber(textNode.attrs?.x, viewBox.x)
-        const baseY = parseSvgNumber(textNode.attrs?.y, viewBox.y + textState.fontSize)
-        let cursorY = baseY
-        return spanStates.map((entry, idx) => {
-          const spAttrs = entry.node.attrs ?? {}
-          const sx = parseSvgNumber(spAttrs.x, baseX)
-          let sy
-          if (spAttrs.y !== undefined && spAttrs.y !== '') {
-            sy = parseSvgNumber(spAttrs.y, cursorY)
-          } else {
-            const dy = parseSvgNumber(spAttrs.dy, idx === 0 ? 0 : entry.state.fontSize * 1.25)
-            sy = cursorY + dy
-          }
-          cursorY = sy
-          return {
-            id: spAttrs.id || (textNode.attrs?.id ? `${textNode.attrs.id}-${idx + 1}` : ''),
-            text: entry.text,
-            rawX: sx,
-            rawY: sy,
-            state: entry.state,
-          }
-        })
+function textPosition(value, fallback, origin, length) {
+  return /%$/.test(value) ? origin + length * parseSvgNumber(value, 0) / 100 : parseSvgNumber(value, fallback)
+}
+
+/** Resolve common SVG type units relative to the current text run. */
+function typeLength(value, em, fallback = 0) {
+  if (value == null) return fallback
+  const n = parseSvgNumber(value)
+  if (!Number.isFinite(n)) return fallback
+  if (/em$/i.test(value)) return n * em
+  if (/%$/.test(value)) return n * em / 100
+  return n
+}
+
+// An explicit x resets the pen, not the baseline. Preserve independent columns
+// and editable fields, but keep uniformly spaced paragraphs as one text box.
+function extractTextEntries(node, state, viewBox) {
+  const attrs = node.attrs
+  const positionX = (v, fallback) => textPosition(v, fallback, viewBox.x, viewBox.width)
+  const positionY = (v, fallback) => textPosition(v, fallback, viewBox.y, viewBox.height)
+  const baseX = positionX(attrs.x, viewBox.x) + typeLength(attrs.dx, state.fontSize)
+  const baseY = positionY(attrs.y, viewBox.y + state.fontSize) + typeLength(attrs.dy, state.fontSize)
+  if (node.children.some(c => c.tag === 'tspan')) {
+    let y = baseY
+    let x = baseX
+    let pendingSpace = false
+    const runs = []
+    for (const span of node.children) {
+      if (span.kind !== 'text' && span.tag !== 'tspan') continue
+      const a = span.attrs ?? {}
+      const style = span.kind === 'text' ? state : mergeState(state, span)
+      const copy = span.kind === 'text' ? decodeEntities(span.text) : spanCopy(span)
+      const text = copy.replace(/\s+/g, ' ').trim()
+      if (!text) {
+        if (copy.length) pendingSpace = true
+        continue
       }
+      const dy = typeLength(a.dy, style.fontSize)
+      y = positionY(a.y, y) + dy
+      const start = positionX(a.x, x) + typeLength(a.dx, style.fontSize)
+      const prev = runs.at(-1)
+      if (prev && a.x == null && a.y == null && !dy && !a.dx && !a.id) {
+        // A currency mark or inline emphasis is part of the same field.
+        prev.text += (pendingSpace || /^\s/.test(copy) ? ' ' : '') + text
+      } else {
+        runs.push({ id: a.id || '', text, rawX: start, rawY: y, state: style, explicitY: a.y != null })
+      }
+      pendingSpace = /\s$/.test(copy)
+      x = start + measureText(text, style.fontSize).width
     }
+    if (!runs.length) return []
+    const first = runs[0]
+    const gap = runs.length > 1 ? runs[1].rawY - first.rawY : 0
+    const ratio = gap / first.state.fontSize
+    const paragraph = ratio >= 0.8 && ratio <= 2 && runs.every((r, i) =>
+      !r.id && (!i || !r.explicitY) && r.rawX === first.rawX &&
+      Math.abs(r.rawY - first.rawY - i * gap) < 0.01 &&
+      ['fontFamily','fontSize','fontWeight','fill','textAnchor','opacity'].every(k => r.state[k] === first.state[k]) &&
+      r.state.matrix.every((n, j) => n === first.state.matrix[j]))
+    if (paragraph) return [{ ...first, id: attrs.id, text: runs.map(r => r.text).join('\n'), lineHeight: ratio }]
+    return runs.map((r, i) => ({ ...r, id: r.id || (attrs.id && runs.length > 1 ? attrs.id + '-' + (i + 1) : attrs.id) }))
   }
-
-  const extracted = extractTextRuns(textNode)
-  if (extracted.text === '') return []
-  const mergedState = extracted.firstTspanAttrs
-    ? mergeState(textState, { attrs: extracted.firstTspanAttrs })
-    : textState
-  return [{
-    id: textNode.attrs?.id || '',
-    text: extracted.text,
-    rawX: parseSvgNumber(textNode.attrs?.x, parseSvgNumber(extracted.firstTspanAttrs?.x, viewBox.x)),
-    rawY: parseSvgNumber(textNode.attrs?.y, parseSvgNumber(extracted.firstTspanAttrs?.y, viewBox.y + mergedState.fontSize)),
-    state: mergedState,
-  }]
+  const text = spanCopy(node).trim()
+  return text ? [{ id: attrs.id, text, rawX: baseX, rawY: baseY, state }] : []
 }
 
 /** Normalize SVG fill color to a valid hex/CSS color for Excalidraw text `strokeColor`. */
@@ -665,7 +651,8 @@ export function parseSvgToLayers(svgSource) {
             y: round2(y),
             anchorX: round2(anchorPt.x),
             width: box.width,
-            height: box.height,
+            height: entry.lineHeight ? round2(fontSize * entry.lineHeight * entry.text.split('\n').length) : box.height,
+            lineHeight: entry.lineHeight,
             fontSize,
             fontFamily: mapSvgFontFamily(state.fontFamily, state.fontWeight),
             textAlign,
@@ -673,6 +660,7 @@ export function parseSvgToLayers(svgSource) {
             opacity: Math.round(state.opacity * 100),
             angle: Math.abs(angle) > 0.001 ? round4(angle) : 0,
             svgMeta: {
+              field: entry.id || state.groupId || null,
               originalFontFamily: state.fontFamily || null,
               originalFontWeight: state.fontWeight || null,
               textAnchor: state.textAnchor,
@@ -706,19 +694,20 @@ export function parseSvgToLayers(svgSource) {
 
   const rootState = {
     matrix: IDENTITY,
+    rules: textStyles(defsMarkup),
     opacity: 1,
     fill: svgRoot.attrs?.fill ?? '#1e1e1e',
     stroke: svgRoot.attrs?.stroke ?? '',
     clipPath: svgRoot.attrs?.['clip-path'] ?? '',
     filter: svgRoot.attrs?.filter ?? '',
-    fontFamily: svgRoot.attrs?.['font-family'] ?? 'sans-serif',
-    fontWeight: svgRoot.attrs?.['font-weight'] ?? 'normal',
-    fontSize: parseSvgNumber(svgRoot.attrs?.['font-size'], 24),
+    fontFamily: '',
+    fontWeight: '',
+    fontSize: 24,
     textAnchor: (svgRoot.attrs?.['text-anchor'] ?? 'start').toLowerCase(),
     dominantBaseline: (svgRoot.attrs?.['dominant-baseline'] ?? 'alphabetic').toLowerCase(),
     groupId: '',
   }
-  walkChildren(svgRoot, rootState)
+  walkChildren(svgRoot, mergeState(rootState, svgRoot))
   flushVectorSlice()
 
   return { viewBox, defsMarkup, layers }
@@ -788,6 +777,7 @@ export function buildLayeredSvgPlacements({
         height: round2(layer.height * scale),
         fontSize: Math.max(8, round2(layer.fontSize * scale)),
         fontFamily: layer.fontFamily,
+        ...(layer.lineHeight ? { lineHeight: layer.lineHeight } : {}),
         textAlign: layer.textAlign,
         strokeColor: layer.strokeColor,
         roughness: 0,

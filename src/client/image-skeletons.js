@@ -62,6 +62,7 @@ export function imageSkeletonPlan(placements, frames = []) {
         ...(Number.isFinite(placement.height) ? { height: placement.height } : {}),
         fontSize: Number.isFinite(placement.fontSize) ? placement.fontSize : 20,
         fontFamily: Number.isFinite(placement.fontFamily) ? placement.fontFamily : 6,
+        ...(Number.isFinite(placement.lineHeight) ? { lineHeight: placement.lineHeight } : {}),
         textAlign: placement.textAlign ?? 'left',
         verticalAlign: placement.verticalAlign ?? 'top',
         strokeColor: placement.strokeColor ?? '#1e1e1e',

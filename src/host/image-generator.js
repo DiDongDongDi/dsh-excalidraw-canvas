@@ -681,7 +681,7 @@ function textsFromInteraction(payload) {
 }
 
 /** Shared `v1beta/interactions` POST helper with `Api-Revision` header & error normalization. */
-async function postInteractions({ backend, model, input, generationConfig, responseFormat, timeoutMs, signal }) {
+async function postInteractions({ backend, model, input, generationConfig, responseFormat, responseModalities, timeoutMs, signal }) {
   const base = backend.baseUrl.replace(/\/+$/, '')
   let res
   try {
@@ -696,6 +696,7 @@ async function postInteractions({ backend, model, input, generationConfig, respo
         model,
         input,
         ...(generationConfig ? { generation_config: generationConfig } : {}),
+        ...(responseModalities ? { response_modalities: responseModalities } : {}),
         ...(responseFormat ? { response_format: responseFormat } : {}),
       }),
     }, timeoutMs, signal)
@@ -758,6 +759,7 @@ export function inferGeminiAspectRatio(width, height) {
  */
 export function buildLayeredSvgPrompt({ prompt = '', hasReference = false, aspectRatio = '' } = {}) {
   const userText = String(prompt ?? '').trim()
+  const copyRules = 'Use one native <text> per logical field with a unique descriptive id (title, subtitle, price, spec-label-1, spec-value-1, badge, caption). Keep currency, decimal and units together. Never outline text as paths. Use explicit numeric x/y, font-family, font-size, font-weight, fill and text-anchor on each field. Reserve tspan for lines of one paragraph. Place each badge shape behind its own text. '
   if (hasReference) {
     const extra = userText !== '' ? `\nAdditional user direction: ${userText}` : ''
     return 'Decompose this exact reference image into a clean, self-contained Layered SVG (`image/svg+xml`) '
@@ -765,10 +767,11 @@ export function buildLayeredSvgPrompt({ prompt = '', hasReference = false, aspec
       + (aspectRatio ? ` (${aspectRatio})` : '')
       + ' — do NOT crop, re-center, pad, or re-compose the photography.\n'
       + 'Strict layer structure in back-to-front SVG paint order:\n'
-      + '1. Bottom `<image id="background-plate">`: full-canvas opaque background photo with ALL text completely removed and cleanly inpainted.\n'
-      + '2. Live editable `<text>` elements for EVERY visible title, subtitle, Chinese/English copy, badge text, and caption at its exact original position, size, weight, alignment, and color. STRICTLY NEVER rasterize or bake any text pixels into any `<image>` layer.\n'
-      + '3. Foreground occluding `<image id="foreground-subject">` (ONLY if a subject such as a bridge tower, person, or product overlaps text): isolate ONLY the occluding foreground subject onto a 100% transparent RGBA PNG at its EXACT original pixel coordinates and scale, with ALL text removed, placed AFTER the occluded `<text>` in SVG order so true 3D text-behind-subject occlusion is preserved while the `<text>` remains independently editable.\n'
-      + '4. Decorative vector shapes, badges, borders, and dividers as clean `<g>` vector elements using `<defs>`.'
+      + '1. Use a full-canvas opaque <image id="background-plate"> for the clean inpainted scene. Preserve the product photograph, including its physical packaging print and logos. Remove all overlaid copy from the underlying artwork and foreground, including glyph edges, shadows and outlines. Inpaint the entire area under each field with continuous texture. Hiding all text must reveal a clean background-plate without ghost lettering.\n'
+      + '2. Transcribe every overlaid field verbatim, including Chinese characters, punctuation, decimal points, prices and units. Do not translate, paraphrase or invent missing values. STRICTLY NEVER rasterize or bake any text pixels from these fields into any image layer. '
+      + copyRules
+      + 'Match original size, color, baseline, spacing, alignment and line breaks.\n'
+      + '3. Place a transparent RGBA <image id="foreground-subject"> at the original coordinates AFTER the occluded `<text>` only where there is real overlap. Keep foreground copy above the subject. Separate movable subjects from the clean inpainted background. Check the recomposed result against the reference for missing or repeated copy.'
       + extra
   }
   const base = userText !== ''
@@ -779,7 +782,7 @@ export function buildLayeredSvgPrompt({ prompt = '', hasReference = false, aspec
     + '(1) opaque `<image id="background-plate">` background with ZERO baked-in text, '
     + '(2) every headline, subtitle, badge copy, and caption as separate live editable `<text>` elements (never rasterized inside `<image>`), '
     + '(3) if any hero foreground subject overlaps background typography for 3D depth, place that hero subject on a separate transparent RGBA `<image id="foreground-subject">` layer AFTER the occluded `<text>` so the text stays editable behind it, '
-    + '(4) decorative vector badges/frames as clean `<g>` elements with `<defs>`.'
+    + copyRules
 }
 
 /**
@@ -847,6 +850,7 @@ async function postGeminiTaskWithFallback({
     input: interactionInput,
     generationConfig: interactionConfig,
     responseFormat: interactionResponseFormat,
+    ...(imageConfig?.task === 'SVG_LAYERING' ? { responseModalities: ['text', 'image'] } : {}),
     timeoutMs,
     signal,
   })
@@ -883,7 +887,10 @@ export async function generateLayeredSvg({
     ? thinkingLevel.trim()
     : (hasReference ? 'high' : 'medium')
 
-  const model = resolveNanoBananaModel(backend)
+  // Google documents SVG output on the single-turn v1beta Interactions API.
+  // Keep the generateContent adapter for relays with their own model aliases.
+  const official = /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/*$/i.test(backend.baseUrl)
+  const model = official ? DECOMPOSE_MODEL : resolveNanoBananaModel(backend)
   const contentsParts = []
   const interactionInput = []
   for (const ref of references) {
@@ -901,31 +908,25 @@ export async function generateLayeredSvg({
     ...(typeof imageSize === 'string' && imageSize !== '' ? { imageSize } : {}),
   }
   const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.max(timeoutMs, 300_000) : 300_000
-  const outcome = await postGeminiTaskWithFallback({
-    backend,
-    model,
-    contentsParts,
-    imageConfig,
-    thinkingLevel: effectiveThinking,
-    responseModalities: ['TEXT', 'IMAGE'],
-    interactionInput,
-    interactionConfig: {
-      thinking_level: effectiveThinking.toLowerCase(),
-      image_config: {
-        task: 'svg_layering',
-        ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
-        ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
-      },
-    },
-    interactionResponseFormat: {
-      type: 'image',
-      mime_type: 'image/svg+xml',
-      ...(typeof aspectRatio === 'string' && aspectRatio !== '' ? { aspect_ratio: aspectRatio } : {}),
-      ...(typeof imageSize === 'string' && imageSize !== '' ? { image_size: imageSize } : {}),
-    },
-    timeoutMs: budget,
-    signal,
-  })
+  const generationConfig = {
+    thinking_level: effectiveThinking.toLowerCase(),
+    image_config: { task: 'svg_layering' },
+  }
+  const responseFormat = {
+    type: 'image',
+    ...(imageConfig.aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+    ...(imageConfig.imageSize ? { image_size: imageSize } : {}),
+  }
+  const shared = { backend, model, timeoutMs: budget, signal }
+  const outcome = official
+    ? await postInteractions({
+      ...shared, input: interactionInput, generationConfig, responseFormat, responseModalities: ['text', 'image'],
+    })
+    : await postGeminiTaskWithFallback({
+      ...shared, contentsParts, imageConfig, thinkingLevel: effectiveThinking,
+      responseModalities: ['TEXT', 'IMAGE'], interactionInput,
+      interactionConfig: generationConfig, interactionResponseFormat: responseFormat,
+    })
   if (!outcome.ok) return outcome
 
   const extracted = outcome.transport === 'interactions'
