@@ -7,6 +7,8 @@
  * @module dsh-excalidraw-canvas/client/ai-controls
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { dataUrl } from './asset-transfer.js'
+import { modelKey, ratios as RATIOS } from './gallery-models.js'
 import { canvasApi } from './api.js'
 import { GearIcon, LayersIcon, SendIcon, SparklesIcon } from './icons.jsx'
 import { computeSelectionToolbarState } from './selection-toolbar.js'
@@ -14,7 +16,6 @@ import { computeBackendSelectorState, PROVIDER_SHORT } from './backend-selector.
 import { onThemePreferenceStored, readThemePreference, storeThemePreference } from './theme-preference.js'
 import { emitPosterFontSettingsChange } from './poster-fonts.js'
 
-const RATIOS = ['1:1', '4:5', '3:4', '4:3', '16:9', '9:16']
 const DEFAULT_URLS = {
   openai: 'https://api.openai.com/v1',
   ark: 'https://ark.cn-beijing.volces.com/api/v3',
@@ -56,6 +57,18 @@ export function AiGeneratePopover(props) {
   const [includePreview, setIncludePreview] = useState(false)
   const [profile, setProfile] = useState('')
   const [busy, setBusy] = useState(false)
+  const { draftRef, preset } = props
+  const [attach, setAttach] = useState(false)
+  const [imageError, setImageError] = useState(false)
+
+  useEffect(() => {
+    if (!preset) return
+    setMode('single')
+    setPrompt(preset.text)
+    setAttach(false)
+    setImageError(false)
+    if (preset.ratio) setRatio(preset.ratio)
+  }, [preset])
 
   useEffect(() => {
     setMode(initialMode)
@@ -78,6 +91,12 @@ export function AiGeneratePopover(props) {
     defaultLabel: t('ai.profileDefaultShort'),
     autoFormatter: label => t('ai.profileAuto').replace('{label}', label),
   })
+
+  useEffect(() => {
+    if (!draftRef) return
+    draftRef.current = { prompt, model:selector.effectiveModel, profile, hasImage:!!(libraryReference || referenceElementId || attach) }
+    return () => { draftRef.current = null }
+  }, [prompt, selector.effectiveModel, profile, attach, libraryReference, referenceElementId, draftRef])
 
   const submit = useCallback(async () => {
     if (busy || !target) return
@@ -110,6 +129,23 @@ export function AiGeneratePopover(props) {
       payload.prompt = trimmed
       payload.transparent = transparent
       payload.placement = 'row'
+      if (preset) {
+        payload.galleryCase = preset.record
+        if (attach) {
+          setBusy(true)
+          try {
+            const res = await fetch(canvasApi.galleryImage(preset.picture))
+            if (!res.ok) throw new Error()
+            const blob = await res.blob()
+            payload.reference = { mimeType:blob.type, dataBase64:(await dataUrl(blob)).split(',')[1], sourceRef:preset.picture }
+          } catch {
+            setImageError(true)
+            return
+          } finally {
+            setBusy(false)
+          }
+        }
+      }
     }
 
     if (typeof onSubmitJob === 'function') {
@@ -143,7 +179,7 @@ export function AiGeneratePopover(props) {
     } finally {
       setBusy(false)
     }
-  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, libraryReference, referenceElementId, selector.effectiveLabel, selector.effectiveProfile, sessionId, t, target, transparent])
+  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, libraryReference, referenceElementId, selector.effectiveLabel, selector.effectiveProfile, sessionId, t, target, transparent, preset, attach])
 
   return (
     <div className="dxc-ai-popover" role="dialog" aria-label={t('ai.title')}>
@@ -161,6 +197,15 @@ export function AiGeneratePopover(props) {
       </div>
 
       {libraryReference && <small>{libraryReference.name}</small>}
+      {preset && mode === 'single' && <>
+        <small>{t('gallery.case')} · {preset.record.title}</small>
+        <label className="dxc-ai-check">
+          <input type="checkbox" checked={attach} onChange={e => setAttach(e.target.checked)}/>
+          {t('gallery.attach')}
+        </label>
+        {!preset.verified.includes(modelKey(selector.effectiveModel)) && <small>{t('gallery.unverified')}</small>}
+        {attach && imageError && <div role="alert">{t('gallery.missing')}</div>}
+      </>}
       <div className="dxc-ai-tabs">
         <button
           type="button"

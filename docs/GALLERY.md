@@ -1,0 +1,53 @@
+# 参考画廊数据源
+
+画布右上角「资产库」下方打开「参考画廊」。默认展示精选，团队有 Nano Banana 3 验证记录的案例优先。点击「用同款」会带入提示词，允许修改后再生成。画廊里的模型标签不会切换你的生图配置。
+
+## 发布索引
+
+插件自带 [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) 的主索引和许可，编号空间为 community。上游仅提供部分案例的原帖，缺失时回到仓库对应案例。请遵循[第三方内容说明](https://github.com/freestylefly/awesome-gpt-image-2/blob/main/README.zh-CN.md)和原作者许可。仓库 MIT 许可不保证第三方作品能用于商业用途。
+
+维护者随插件发布时可编辑 `assets/gallery/official.json` 并将示例图放在旁边。该索引的来源标识是 official，初始为空。请只为实际验证的模型加实测标记。
+
+用户可在 `$DSH_HOME/excalidraw-canvas/gallery-sources.json` 注册其他索引。未设置 DSH_HOME 时使用主目录下的 `.dsh`。以下示例的远程地址需换成自己发布的地址，或移除该行。
+
+```json
+{
+  "sources": [
+    { "id": "studio", "title": "工作室", "index": "studio/gallery.json" },
+    { "id": "posters", "title": "公开海报", "index": "https://example.org/posters/gallery.json", "public": true }
+  ]
+}
+```
+
+本地索引相对于配置文件解析，也可使用绝对路径。图片使用索引所在目录或其子目录中的 PNG、JPEG、GIF、WebP。远程图片相对于索引地址解析，须同源且不重定向。只注册可信来源，避免在地址中写入密钥。自定义内容默认不能外发翻译。仅对允许翻译的公开内容设置 `public` 为 true。配置的内容在本机工作区间共享。
+
+## 最小样例
+
+下面的索引新增一张海报，并为社区编号 550 的案例补充适配提示词。将自己的图片保存为同目录下的 poster.png。适配版本没有单独图片时仍显示原图和明确提示。
+
+```json
+{
+  "cases": [
+    {
+      "id": "moon", "title": "月夜海报", "image": "poster.png",
+      "prompt": "一轮明月倒映在浅滩上，画面上部留白",
+      "category": "海报", "styles": ["水墨"], "scenes": ["节日"],
+      "tags": ["月亮"], "topics": ["中秋"], "featured": true,
+      "recommended": ["gemini-nano-banana-3"], "author": "工作室"
+    }
+  ],
+  "variants": [
+    {
+      "id": "storyboard", "target": "community:550",
+      "model": "gemini-nano-banana-3", "verified": false,
+      "prompt": "在一张竖版设定板上安排角色设定和十二格连续动作分镜"
+    }
+  ]
+}
+```
+
+- 同一来源内的案例、版本共用一组唯一编号。来源与条目编号使用英文字母、数字、下划线和短横线。保持编号稳定，收藏和版本使用「来源:编号」关联。
+- 案例必填 id、title、image、prompt。版本必填 id、target、model、prompt，选填 image。两者均可填 author、sourceUrl、usage 和 published。设 published 为 false 可撤下对应条目。
+- 案例的 model 表示原图模型，留空显示未知。recommended 和 verifiedModels 是模型标识数组。案例或版本的 verified 仅适用于自身 model。模型匹配采用具体模型标识，支持 Nano Banana 3 和 nano-banana-3 作为 gemini-nano-banana-3 的别名。
+- 分类 category 为字符串。styles、scenes、tags、topics 使用字符串数组。featured 和 pinned 为布尔值，weight 为数值，date 使用带时区的 ISO 日期。优先置顶，其次按权重和日期降序排列，未指定则沿用来源顺序。精选推荐先展示已验证的 Nano Banana 3 案例。
+- 可以用空数组明确发布空索引。提供 totalCases 时它必须等于 cases 的条目数（含标为下架的记录）。

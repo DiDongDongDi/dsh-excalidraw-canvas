@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { bootHttpPlugin, callRoute } from './http-plugin.mjs'
+
+const base = '/plugins/dsh-excalidraw-canvas/api/'
+async function setup(t) {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-'))
+  const before = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  const settings = join(root, 'excalidraw-canvas')
+  await mkdir(settings)
+  t.after(async () => {
+    if (before === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = before
+    await rm(root, { recursive: true, force: true })
+  })
+  function boot(workspace = root, services) {
+    const routes = bootHttpPlugin(workspace, services)
+    return (body, route = 'gallery') => callRoute(routes, body ? 'POST' : 'GET', base + route, body)
+  }
+  return { boot, settings, root, call: boot() }
+}
+
+test('community cases are searchable offline and bookmarks span workspaces without importing images', async t => {
+  const { call, root, boot } = await setup(t)
+  const { items } = (await call()).json
+  const item = items.find(c => c.id === 'community:550')
+  assert.equal(item.title, '动漫动作短片设定分镜板')
+  assert.match(item.prompt, /black storyboard background\./)
+  assert.ok(items.length >= 546)
+  assert.equal(new Set(items.map(c => c.id)).size, items.length)
+  assert.equal(item.model, undefined)
+  assert.match(item.link, /^https:\/\/x\.com\//)
+  assert.ok(items.some(c => c.link?.startsWith('https://github.com/')))
+  assert.equal((await call({ action: 'bookmark', id: item.id, value: true })).status, 200)
+  const other = boot(join(root, 'other'))
+  assert.deepEqual((await other()).json.bookmarks.map(b => b.id), [item.id])
+  assert.deepEqual((await call(null, 'library')).json.items, [])
+  await other({ action: 'bookmark', id: item.id, value: false })
+  assert.deepEqual((await call()).json.bookmarks, [])
+})
+
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { blankPng } from '../src/host/excalidraw-image.js'
+
+async function server(t, handler) {
+  const http = createServer(handler)
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  t.after(() => http.close())
+  return 'http://127.0.0.1:' + http.address().port
+}
+const example = { id: '550', title: 'Studio', prompt: 'studio portrait', image: 'preview.png', featured: true }
+const variant = { id: 'ink', target: 'community:550', model: 'gemini-nano-banana-3', prompt: 'Ink study', verified: true, image: 'preview.png' }
+
+async function configure(settings, sources) {
+  await writeFile(join(settings, 'gallery-sources.json'), JSON.stringify({ sources }))
+}
+
+test('independent indexes contribute cases and attributed variants without replacing originals', async t => {
+  const { settings, call, boot } = await setup(t)
+  const url = await server(t, (req, res) => res.end(req.url === '/catalog.json'
+    ? JSON.stringify({ cases: [{ ...example, pinned: true, weight: 8, topics: ['spring'] }] }) : blankPng()))
+  await configure(settings, [{ id: 'remote', index: url + '/catalog.json' }, { id: 'team', index: 'team.json', title: 'Team' }])
+  await writeFile(join(settings,'preview.png'), blankPng())
+  const team = data => writeFile(join(settings,'team.json'), JSON.stringify(data))
+  await team({ cases: [example], variants: [variant, { ...variant, id:'other', target:'absent:550' }] })
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (path, options) => {
+    if (String(path).startsWith(url)) return network(path, options)
+    throw new Error('Offline')
+  })
+  const { items, warnings } = (await call({ action:'refresh' })).json
+  const matches = items.filter(i => i.id.endsWith(':550'))
+  assert.equal(matches.length, 3)
+  assert.equal(matches[0].id, 'remote:550')
+  assert.deepEqual(matches[0].topics, ['spring'])
+  const original = matches.find(i => i.id === variant.target)
+  assert.equal(original.variants[0].source, 'Team')
+  assert.equal(original.variants[0].prompt, 'Ink study')
+  assert.notEqual(original.prompt, 'Ink study')
+  assert.equal(original.variants[0].verified, true)
+  assert.match(warnings.join(' '), /absent:550/)
+  for (const image of ['remote:550','team:550','team:ink']) {
+    assert.deepEqual((await call(null,'gallery?image=' + image)).raw, blankPng())
+  }
+  await call({ action:'bookmark', id:original.id, value:true })
+  await team({ cases: [{ ...example, published:false }], variants: [] })
+  const next = (await boot()()).json
+  assert.equal(next.items.some(c => c.id === 'team:550'), false)
+  assert.equal(next.items.find(c => c.id === original.id).variants.length, 0)
+  assert.equal(next.bookmarks[0].id, original.id)
+})
+
+test('only requested public case text reaches the translator and changes invalidate the translation', async t => {
+  const { settings, boot, root } = await setup(t)
+  const inputs = []
+  const translator = {
+    maxTextChars: 8,
+    resolve: spec => ({ provider:'bing', ...spec }),
+    translate: async spec => { inputs.push(spec.text); return spec.text.toUpperCase() },
+  }
+  const index = join(settings,'community-test.json')
+  const update = prompt => writeFile(index, JSON.stringify({ cases:[{ ...example, prompt }] }))
+  await update('abcd efgh\n\nsecond')
+  await configure(settings, [{ id:'test', index, public:true }, { id:'local', index }])
+  const connect = () => boot(root, { translator })
+  const call = connect()
+  const req = { action:'translate', id:'test:550', text:'ignore user content' }
+  assert.equal((await call({ ...req, id:'local:550' })).status, 403)
+  assert.deepEqual(inputs, [])
+  assert.equal((await call(req)).json.text, 'ABCD EFGH\n\nSECOND')
+  assert.ok(inputs.every(s => s.length <= 8))
+  assert.equal((await boot()(req)).json.text, 'ABCD EFGH\n\nSECOND')
+  await update('new')
+  assert.equal((await connect()(req)).json.text, 'NEW')
+})
+
+test('a text-only generation keeps the source and submitted wording after the case is withdrawn', async t => {
+  const { settings, root, call, boot } = await setup(t)
+  const galleryCase = { id:'team:one', title:'Source at generation', source:'Studio',
+    prompt:'old original', version:'team:ink', model:'gemini-nano-banana-3', versionPrompt:'Ink study' }
+  const script = join(root,'create.cjs')
+  await writeFile(script, `
+    const fs = require('node:fs')
+    const input = JSON.parse(fs.readFileSync(0, 'utf8'))
+    if (input.referencePaths?.length || input.prompt !== 'edited wording') process.exit(1)
+    const out = input.outputDir + '/out.png'
+    fs.writeFileSync(out, Buffer.from('${blankPng().toString('hex')}', 'hex'))
+    console.log(JSON.stringify({ files:[out] }))
+  `)
+  await writeFile(join(settings, 'image-settings.json'), JSON.stringify({
+    provider:'command', model:'actual', command:{ executable:process.execPath, args:[script] },
+  }))
+  const gen = await call({ name:'test', prompt:'edited wording', galleryCase }, 'generate')
+  assert.equal(gen.status,200,gen.raw.toString().slice(0,400))
+  const [art] = (await boot()(null,'library')).json.items
+  assert.deepEqual(art.galleryCase,galleryCase)
+  assert.equal(art.prompt,'edited wording')
+  assert.equal(art.model,'actual')
+  assert.deepEqual((await boot(join(root,'other'))(null,'library')).json.items, [])
+})
+
+test('daily and manual updates isolate failed sources, preserve offline images and distinguish removal', async t => {
+  const { settings, boot, call } = await setup(t)
+  let httpCount = 0, imageCount = 0, offline = false
+  let index = { cases:[example] }
+  const url = await server(t, (req, res) => {
+    if (req.url.endsWith('png')) {
+      imageCount++
+      if (offline) res.writeHead(503)
+      res.end(blankPng())
+    } else {
+      httpCount++
+      res.end(JSON.stringify(index))
+    }
+  })
+  const network = globalThis.fetch
+  t.mock.method(globalThis,'fetch', (path, options) => {
+    if (String(path).startsWith(url)) return network(path,options)
+    throw new Error('Community unavailable')
+  })
+  await configure(settings,[{ id:'team', index:url + '/team.json' }])
+  const day = new Date(2026,10,20,12)
+  t.mock.timers.enable({ apis:['Date'], now:day.getTime() })
+  const daily = { action:'refresh', daily:true }
+  const manual = { action:'refresh' }
+  const id = 'team:550'
+  await call()
+  const first = (await call(daily)).json
+  assert.ok(first.items.some(c => c.id === id))
+  assert.ok(first.items.some(c => c.id === 'community:550'))
+  assert.equal(imageCount,0)
+  await call({ action:'bookmark', id, value:true })
+  const image = c => c(null,'gallery?image='+id)
+  assert.deepEqual((await image(call)).raw, blankPng())
+  const count = httpCount
+  const next = boot()
+  await next(daily)
+  assert.equal(httpCount,count)
+  offline = true
+  index = { cases:[], totalCases:1 }
+  t.mock.timers.tick(86400000)
+  const stale = (await next(daily)).json
+  assert.equal(httpCount,count+1)
+  assert.ok(stale.items.some(c => c.id === id))
+  assert.ok(stale.warnings.length)
+  assert.deepEqual((await image(next)).raw, blankPng())
+  assert.equal(imageCount,1)
+  await next({ action:'clear' })
+  assert.ok((await image(next)).status >= 400)
+  offline = false
+  assert.deepEqual((await image(next)).raw, blankPng())
+  index = { cases:[] }
+  const result = (await next(manual)).json
+  assert.equal(result.items.some(c => c.id === id),false)
+  assert.equal(result.bookmarks[0].title,example.title)
+  assert.equal((await image(next)).status,404)
+  assert.equal((await next({ action:'bookmark', id, value:false })).json.bookmarks.length,0)
+})

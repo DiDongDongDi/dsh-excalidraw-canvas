@@ -192,6 +192,11 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
         item.model ||= title(prov.model)
         item.prompt ||= typeof prov.prompt === 'string' ? prov.prompt : ''
         item.generated ||= title(prov.createdAt)
+        if (prov.galleryCase?.id && !item.galleryCase) {
+          item.galleryCase = prov.galleryCase
+          item.prompt = prov.prompt
+          item.model = title(prov.model)
+        }
         if (Date.parse(item.generated)) item.created = Date.parse(item.generated)
       }
     }

@@ -19,6 +19,10 @@ agent: excalidraw_add_images([shot-1.png, shot-2.png])  →  a row, equal gaps
 agent: excalidraw_edit(rename "auth" to "Auth service")
 ```
 
+## Reference gallery
+
+Open the gallery below the asset library to browse examples, bookmark cases or adapt a prompt in the image generation form. See the [source guide](docs/GALLERY.md) for custom indexes and Nano Banana 3 variants. Community content comes from [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) ([license](assets/gallery/LICENSE)). Check third-party permissions with the original authors.
+
 ## My assets
 
 Open **Assets** below the built-in library in the upper right. Generated, edited and imported images are collected automatically. Use **Save to assets** on a selection to keep an editable diagram. Drop files onto the panel to add them without changing the drawing.

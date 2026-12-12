@@ -46,6 +46,7 @@ import {
 } from './src/host/asset-store.js'
 import { createHostDisplayCompressor } from './src/host/image-compress.js'
 import { assetLibrary } from './src/host/asset-library.js'
+import { createGallery } from './src/host/gallery.js'
 import { parseMermaid } from './mermaid.js'
 
 export const name = 'excalidraw'
@@ -803,6 +804,27 @@ export async function apply(ctx, config) {
   }
 
   // ---------------------------------------------------------------------------
+  const gallery = createGallery({ ctx, lock: withDocumentLock, sniff: bytes => sniffImage(bytes) })
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/gallery`,
+    handler: async (request, response) => {
+      try {
+        const params = new URL(request.url, 'http://localhost').searchParams
+        if (request.method === 'GET' && params.has('image')) {
+          const { bytes, type } = await gallery.image(params.get('image'))
+          response.writeHead(200, { 'content-type': type, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' })
+          response.end(bytes)
+          return
+        }
+        if (request.method !== 'POST' && request.method !== 'GET') throw new HttpError(405, 'GET or POST required')
+        sendJson(response, 200, await gallery.request(request.method === 'POST' ? await readBody(request) : { action: 'list' }))
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: error.message })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: reference gallery')
+
   const libraryFor = root => assetLibrary({
     root,
     lock: withDocumentLock,
@@ -1791,7 +1813,7 @@ export async function apply(ctx, config) {
       const prov = metadataList[index]?.provenance
       if (!prov || typeof prov !== 'object') return undefined
       const cleaned = {}
-      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt', 'composition', 'compositionPrompt']) {
+      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt', 'composition', 'compositionPrompt', 'galleryCase']) {
         if (prov[key] !== undefined && prov[key] !== null && prov[key] !== '') cleaned[key] = prov[key]
       }
       if (cleaned.createdAt === undefined) cleaned.createdAt = new Date().toISOString()
@@ -3824,6 +3846,7 @@ export async function apply(ctx, config) {
       generatedSizes.push(dims)
       const provenance = {
         ...(composition ? { composition, compositionPrompt: args.prompt } : {}),
+        ...(args.galleryCase ? { galleryCase:args.galleryCase } : {}),
         prompt: item.prompt ?? item.description,
         ...(resolvedBackend?.profile ? { profile: resolvedBackend.profile } : {}),
         backend: outcome.provider ?? backend.provider,

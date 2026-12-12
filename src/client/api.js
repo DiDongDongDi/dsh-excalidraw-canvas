@@ -94,6 +94,8 @@ function targetBody(target) {
 
 /** The canvas API the panel calls. */
 export const canvasApi = {
+  gallery: body => body ? post('/gallery', body) : get('/gallery'),
+  galleryImage: key => BASE + '/gallery?image=' + encodeURIComponent(key),
   library: (session, scan) => get('/library' + withSession(scan ? 'scan=1' : '', session)),
   libraryFile: (id, session) => BASE + '/library' + withSession('id=' + encodeURIComponent(id), session),
   changeLibrary: (session, body) => post('/library' + withSession('', session), body),

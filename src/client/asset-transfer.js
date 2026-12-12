@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { CaptureUpdateAction, exportToBlob, getCommonBounds, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
 import { imageElements } from './diagram.js'
 import { canvasApi } from './api.js'
@@ -87,7 +88,7 @@ export async function placement(item, payload) {
   const height = width * img.naturalHeight / img.naturalWidth
   const id = crypto.randomUUID()
   const elements = imageElements([{
-    id: crypto.randomUUID(), x: 0, y: 0, width, height, fileId: id, customData: { libraryId: item.id },
+    id: crypto.randomUUID(), x: 0, y: 0, width, height, fileId: id, customData: item.id ? { libraryId: item.id } : {},
   }])
   return { elements, files: [{ id, dataURL, created: Date.now(), mimeType: payload.type }] }
 }
@@ -113,4 +114,45 @@ export function placeAssets(api, parts, point) {
     appState: { selectedElementIds: Object.fromEntries(added.map(el => [el.id, true])), selectedGroupIds: {}, editingGroupId: null },
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   })
+}
+
+const DRAG_TYPE = 'application/x-dsh-canvas-asset'
+
+// Keep the source in this panel. Only the chosen destination receives real files.
+export function useAssetDrag(canvasRef, perform, onDrag) {
+  const drag = useRef(null)
+  const run = useRef(perform)
+  run.current = perform
+  useEffect(() => {
+    function receive(event) {
+      if (!drag.current || !event.dataTransfer?.types.includes(DRAG_TYPE)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const target = event.target
+      const chat = target.closest?.('[data-composer-card],[data-composer-seat]')
+      const canvas = canvasRef.current?.querySelector('.excalidraw')?.contains(target)
+      event.dataTransfer.dropEffect = chat || canvas ? 'copy' : 'none'
+      if (event.type !== 'drop') return
+      const item = drag.current
+      drag.current = null; onDrag?.(false)
+      if (chat) void run.current('chat', [item])
+      else if (canvas) void run.current('canvas', [item], { clientX: event.clientX, clientY: event.clientY })
+    }
+    const clear = () => { drag.current = null; onDrag?.(false) }
+    window.addEventListener('dragover', receive, true)
+    window.addEventListener('drop', receive, true)
+    window.addEventListener('dragend', clear, true)
+    return () => {
+      window.removeEventListener('dragover', receive, true)
+      window.removeEventListener('drop', receive, true)
+      window.removeEventListener('dragend', clear, true)
+    }
+  }, [canvasRef, onDrag])
+  return (event, item) => {
+    drag.current = item
+    onDrag?.(true)
+    event.dataTransfer.clearData()
+    event.dataTransfer.setData(DRAG_TYPE, item.id)
+    event.dataTransfer.effectAllowed = 'copy'
+  }
 }

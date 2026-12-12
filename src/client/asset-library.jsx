@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { canvasApi } from './api.js'
 import { DownloadIcon, ImageIcon, LayersIcon, PlusIcon, ReloadIcon, SendIcon, SparklesIcon } from './icons.jsx'
-import { dataUrl, download, imageBlob, loadAsset, namedImage, placeAssets, placement } from './asset-transfer.js'
+import { dataUrl, download, imageBlob, loadAsset, namedImage, placeAssets, placement, useAssetDrag } from './asset-transfer.js'
 import { LIBRARY_CSS } from './asset-library-styles.js'
 
 function Tool({ label, children, ...props }) {
@@ -41,46 +41,6 @@ function Thumbnail({ item, session, large, onMeasure }) {
   </span>
 }
 
-const DRAG_TYPE = 'application/x-dsh-canvas-asset'
-
-// Keep the source in this panel. Only the chosen destination receives real files.
-function useAssetDrag(canvasRef, perform) {
-  const drag = useRef(null)
-  const run = useRef(perform)
-  run.current = perform
-  useEffect(() => {
-    function receive(event) {
-      if (!drag.current || !event.dataTransfer?.types.includes(DRAG_TYPE)) return
-      event.preventDefault()
-      event.stopPropagation()
-      const target = event.target
-      const chat = target.closest?.('[data-composer-card],[data-composer-seat]')
-      const canvas = canvasRef.current?.querySelector('.excalidraw')?.contains(target)
-      event.dataTransfer.dropEffect = chat || canvas ? 'copy' : 'none'
-      if (event.type !== 'drop') return
-      const item = drag.current
-      drag.current = null
-      if (chat) void run.current('chat', [item])
-      else if (canvas) void run.current('canvas', [item], { clientX: event.clientX, clientY: event.clientY })
-    }
-    const clear = () => { drag.current = null }
-    window.addEventListener('dragover', receive, true)
-    window.addEventListener('drop', receive, true)
-    window.addEventListener('dragend', clear, true)
-    return () => {
-      window.removeEventListener('dragover', receive, true)
-      window.removeEventListener('drop', receive, true)
-      window.removeEventListener('dragend', clear, true)
-    }
-  }, [canvasRef])
-  return (event, item) => {
-    drag.current = item
-    event.dataTransfer.clearData()
-    event.dataTransfer.setData(DRAG_TYPE, item.id)
-    event.dataTransfer.effectAllowed = 'copy'
-  }
-}
-
 function layerItems(item, scene) {
   return scene.elements.map((el, i) => ({
     ...item, name: el.customData?.dshImage?.layerId || el.text || String(i + 1),
@@ -89,7 +49,7 @@ function layerItems(item, scene) {
 }
 
 export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, source, paths, status,
-  send, jump, regenerate, open, setOpen, selectionSaved }) {
+  send, jump, regenerate, open, setOpen, selectionSaved, visitCase }) {
   const tr = key => t('library.' + key)
   const [items, setItems] = useState([])
   const [filter, setFilter] = useState('all')
@@ -313,6 +273,16 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
           current.degraded && tr('degraded')].filter(Boolean).join(' · ')}</small>}
         {current.generated && <small>{new Date(current.generated).toLocaleString()}</small>}
         {current.model && <span>{current.model}</span>}
+        {current.galleryCase && <div className="dal-prompt">
+          <button onClick={() => { close(); visitCase(current.galleryCase.id) }}>
+            {t('gallery.case')} · {current.galleryCase.title} ↗
+          </button>
+          <small>{current.galleryCase.source} · {current.galleryCase.author}</small>
+          <details><summary>{t('gallery.original')}</summary>{current.galleryCase.prompt}</details>
+          {current.galleryCase.versionPrompt !== current.galleryCase.prompt &&
+            <details><summary>{current.galleryCase.model}</summary>{current.galleryCase.versionPrompt}</details>}
+          <strong>{t('gallery.submitted')}</strong>
+        </div>}
         {current.prompt && <div className="dal-prompt">{current.prompt}
           <button onClick={() => perform('copy', [current])}>{tr('copy')}</button></div>}
         {current.source && <div>{tr('source')} <button disabled={!paths.includes(current.source)}

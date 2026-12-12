@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { apply } from '../index.js'
 
-export function bootHttpPlugin(workspace) {
+export function bootHttpPlugin(workspace, services = {}) {
   const routes = new Map()
   const ctx = {
     get(name) {
       if (name === 'workingDirectory') return { defaultDirectory: workspace, get: () => workspace }
-      return undefined
+      return services[name]
     },
     effect(fn) { return fn?.() },
     inject() {},

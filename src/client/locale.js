@@ -10,6 +10,12 @@ export const NAMESPACE = 'excalidraw'
 
 /** Simplified Chinese copy. */
 const ZH = {
+  'gallery.case': '参考案例',
+  'gallery.original': '原始提示词',
+  'gallery.submitted': '实际提交的提示词',
+  'gallery.attach': '附上示例图',
+  'gallery.missing': '无法读取示例图，请重试或取消附图',
+  'gallery.unverified': '当前模型未验证',
   'library.button': '资产库',
   'library.title': '我的资产',
   'library.upload': '上传',
@@ -270,6 +276,12 @@ const ZH = {
 
 /** English copy. */
 const EN = {
+  'gallery.case': 'Reference case',
+  'gallery.original': 'Original prompt',
+  'gallery.submitted': 'Submitted prompt',
+  'gallery.attach': 'Include example image',
+  'gallery.missing': 'Image unavailable. Retry or remove the image.',
+  'gallery.unverified': 'Unverified for this model',
   'library.button': 'Assets',
   'library.title': 'My assets',
   'library.upload': 'Upload',

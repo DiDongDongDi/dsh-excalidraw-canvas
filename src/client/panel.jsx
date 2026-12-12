@@ -34,6 +34,7 @@ import {
 } from './icons.jsx'
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { AssetLibrary } from './asset-library.jsx'
+import { ReferenceGallery } from './reference-gallery.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { ImageInspectorPanel } from './image-inspector-panel.jsx'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
@@ -775,6 +776,8 @@ function renderPanel(props) {
   /** Which picture button has its format menu open: `save`, `download` or null. */
   const [formatMenu, setFormatMenu] = useState(null)
   const [libraryOpen, setLibraryOpen] = useState(false)
+  const [galleryTarget, visitCase] = useState(null)
+  const draftRef = useRef(null)
   const [selectionSaved, setSelectionSaved] = useState(0)
   const [aiPopover, setAiPopover] = useState(null) // null | { mode: 'single' | 'layers', referenceElementId?: string | null }
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
@@ -2364,14 +2367,21 @@ function renderPanel(props) {
   const showCanvas = phase === 'ready' && scene !== null
   const visibleGenerationJobs = mergeHostAndLocalJobs(localJobs, hostJobs, currentKey)
   const assetLibrary = (
+    <>
     <AssetLibrary
       key={sessionId ?? 'root'} selectionSaved={selectionSaved} t={t} session={sessionId} dark={theme} apiRef={apiRef} canvasRef={canvasBoxRef}
       readOnly={!showCanvas || claim !== 'free'} status={status} open={libraryOpen} setOpen={setLibraryOpen}
       source={target?.path ?? options.find(entry => entry.name === currentLabel)?.path}
-      paths={options.map(entry => entry.path)} send={sendAssets}
+      paths={options.map(entry => entry.path)} send={sendAssets} visitCase={visitCase}
       jump={path => { void flush().then(ok => { if (ok) setTarget({ path }) }) }}
       regenerate={reference => setAiPopover({ mode: 'single', reference })}
     />
+    <ReferenceGallery t={t} lang={lang} dark={theme} libraryOpen={libraryOpen}
+      canvasRef={canvasBoxRef} apiRef={apiRef} send={sendAssets} readOnly={!showCanvas || claim !== 'free'}
+      target={galleryTarget} visitCase={visitCase} draftRef={draftRef}
+      generate={showCanvas ? preset => setAiPopover({ mode:'single', preset }) : null}
+      closeLibrary={() => setLibraryOpen(false)} />
+    </>
   )
 
   return (
@@ -2650,6 +2660,8 @@ function renderPanel(props) {
               target={target}
               sessionId={sessionId}
               initialMode={aiPopover.mode}
+              draftRef={draftRef}
+              preset={aiPopover.preset}
               libraryReference={aiPopover.reference}
               referenceElementId={aiPopover.referenceElementId ?? null}
               onClose={() => setAiPopover(null)}
