@@ -36,7 +36,7 @@ export const LIBRARY_CSS = `
 .dal .dal-filters button { padding-inline:8px }
 .dal select { max-width:52%;padding:4px;cursor:pointer }
 .dal option { background:var(--paper);color:var(--ink) }
-.dal-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-content:start;overflow:auto;min-height:92px;flex:1;overscroll-behavior:contain }
+.dal-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:max-content;gap:12px;align-content:start;overflow:auto;min-height:92px;flex:1;overscroll-behavior:contain }
 .dal-grid article { position:relative;overflow:hidden;border-radius:9px;border:1px solid var(--line) }
 .dal article[data-checked=true] { outline:2px solid var(--brand);outline-offset:-2px }
 .dal button.dal-card { display:block;padding:0;width:100%;text-align:left;cursor:grab }
