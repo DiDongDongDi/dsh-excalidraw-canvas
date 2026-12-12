@@ -259,15 +259,39 @@ export const PANEL_CSS = `
   /* clear of Excalidraw's own footer buttons, which own the bottom edge */
   bottom: 48px;
   border-radius: 6px;
-  border: 1px solid var(--dsw-alias-border-default);
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 82%, transparent);
+  overflow: hidden;
+  outline: 1px solid var(--dsw-alias-border-default, #8884);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, Canvas) 94%, transparent);
   box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
   cursor: crosshair;
   touch-action: none;
+  user-select: none;
   z-index: 4;
 }
 .dxc-minimap:hover {
-  border-color: var(--dsw-alias-border-strong);
+  outline-color: var(--dsw-alias-border-strong);
+}
+.dxc-minimap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.dxc-minimap-view {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid #4385fa;
+  border-radius: 2px;
+  background: rgb(63 131 248 / 10%);
+  cursor: grab;
+}
+.dxc-minimap[data-dragging], .dxc-minimap[data-dragging] .dxc-minimap-view {
+  cursor: grabbing;
+}
+.dxc-minimap-view:hover, .dxc-minimap[data-dragging] .dxc-minimap-view {
+  background: rgb(63 131 248 / 20%);
 }
 .dxc-empty {
   position: relative;

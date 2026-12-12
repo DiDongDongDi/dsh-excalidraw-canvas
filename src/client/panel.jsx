@@ -40,6 +40,7 @@ import { ImageInspectorPanel } from './image-inspector-panel.jsx'
 import { canDownloadOriginal, exportPadding } from './image-export.js'
 import { download, namedImage } from './asset-transfer.js'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
+import { CanvasMinimap } from './canvas-minimap.jsx'
 import { GenerationOverlay } from './generation-overlay.jsx'
 import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
 import {
@@ -83,247 +84,12 @@ async function toggleElementFullscreen(wrapper, onFallback) {
   return onFallback !== null && onFallback() === true
 }
 
-/**
- * Bounds of the live elements, or null when the scene is empty.
- * @param elements - live scene elements, deleted ones included.
- * @returns `{ minX, minY, maxX, maxY }`.
- */
-function sceneBounds(elements) {
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  for (const element of elements) {
-    if (element.isDeleted === true) continue
-    minX = Math.min(minX, element.x)
-    minY = Math.min(minY, element.y)
-    maxX = Math.max(maxX, element.x + element.width)
-    maxY = Math.max(maxY, element.y + element.height)
-  }
-  return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null
-}
-
-/**
- * Navigator thumbnail of the canvas, with the visible rectangle.
- *
- * A narrow dock pane shows a fraction of a wide canvas, so the navigator answers
- * "where am I" without zooming out to the point where nothing is legible. It
- * borrows the approach of a companion Excalidraw plugin: draw blocks and
- * polylines only - never the real strokes - and rebuild the thumbnail only when
- * the scene actually changed, so following the viewport costs a rectangle.
- * @param props - `{ apiRef }`.
- * @returns the navigator, or null before the editor exists.
- */
-function CanvasMinimap({ apiRef }) {
-  const canvasRef = useRef(null)
-  const contentRef = useRef(null)
-  const stampRef = useRef(-1)
-  const viewRef = useRef(null)
-  const reportedRef = useRef(false)
-
-  useEffect(() => {
-    let frame = 0
-    let disposed = false
-    let last = 0
-
-    const paint = () => {
-      const api = apiRef.current
-      const canvas = canvasRef.current
-      if (api === null || canvas === null) return
-      const elements = api.getSceneElements()
-      const bounds = sceneBounds(elements)
-      const appState = api.getAppState()
-      const zoom = appState.zoom?.value ?? 1
-      const size = { width: appState.width ?? 0, height: appState.height ?? 0 }
-      const view = {
-        x: -appState.scrollX,
-        y: -appState.scrollY,
-        width: zoom === 0 ? 0 : size.width / zoom,
-        height: zoom === 0 ? 0 : size.height / zoom,
-      }
-      viewRef.current = { bounds, view }
-
-      const ratio = window.devicePixelRatio || 1
-      const width = Math.round(MINIMAP_WIDTH * ratio)
-      const height = Math.round(MINIMAP_HEIGHT * ratio)
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width
-        canvas.height = height
-      }
-      const context = canvas.getContext('2d')
-      if (context === null) return
-      context.clearRect(0, 0, width, height)
-      canvas.style.display = bounds === null ? 'none' : ''
-      if (bounds === null) return
-
-      // One scale for both axes keeps the picture's proportions; the viewport
-      // box may spill past the thumbnail, which is the honest thing to draw.
-      const extentX = Math.max(bounds.maxX - bounds.minX, view.x + view.width - bounds.minX, 1)
-      const extentY = Math.max(bounds.maxY - bounds.minY, view.y + view.height - bounds.minY, 1)
-      const pad = 4 * ratio
-      const scale = Math.min((width - pad * 2) / extentX, (height - pad * 2) / extentY)
-      const offsetX = pad - Math.min(bounds.minX, view.x) * scale
-      const offsetY = pad - Math.min(bounds.minY, view.y) * scale
-
-      let content = contentRef.current
-      if (content === null) {
-        content = document.createElement('canvas')
-        contentRef.current = content
-      }
-      const stamp = sceneStamp(elements, appState.viewBackgroundColor)
-      if (content.width !== width || content.height !== height) {
-        content.width = width
-        content.height = height
-      }
-      if (stamp !== stampRef.current) {
-        stampRef.current = stamp
-        const offscreen = content.getContext('2d')
-        if (offscreen !== null) {
-          offscreen.clearRect(0, 0, width, height)
-          offscreen.fillStyle = 'rgba(120, 130, 150, 0.85)'
-          offscreen.strokeStyle = 'rgba(120, 130, 150, 0.85)'
-          for (const element of elements) {
-            if (element.isDeleted === true) continue
-            const x = offsetX + element.x * scale
-            const y = offsetY + element.y * scale
-            const w = Math.max(element.width * scale, 1)
-            const h = Math.max(element.height * scale, 1)
-            if (element.type === 'text') {
-              offscreen.globalAlpha = 0.5
-              offscreen.fillRect(x, y + h * 0.2, w, Math.max(h * 0.6, 1))
-              offscreen.globalAlpha = 1
-            } else if (element.type === 'ellipse') {
-              offscreen.globalAlpha = 0.35
-              offscreen.beginPath()
-              offscreen.ellipse(x + w / 2, y + h / 2, w / 2 || 1, h / 2 || 1, 0, 0, Math.PI * 2)
-              offscreen.fill()
-              offscreen.globalAlpha = 1
-            } else if (element.type === 'diamond') {
-              offscreen.globalAlpha = 0.35
-              offscreen.beginPath()
-              offscreen.moveTo(x + w / 2, y)
-              offscreen.lineTo(x + w, y + h / 2)
-              offscreen.lineTo(x + w / 2, y + h)
-              offscreen.lineTo(x, y + h / 2)
-              offscreen.closePath()
-              offscreen.fill()
-              offscreen.globalAlpha = 1
-            } else if (element.type === 'line' || element.type === 'arrow' || element.type === 'freedraw') {
-              // Freedraw keeps its polyline (no stroke width, no pressure): the
-              // thumbnail needs the gesture's shape, not its ink.
-              const points = Array.isArray(element.points) ? element.points : []
-              if (points.length < 2) continue
-              offscreen.beginPath()
-              const first = points[0]
-              offscreen.moveTo(offsetX + (element.x + first[0]) * scale, offsetY + (element.y + first[1]) * scale)
-              for (const point of points.slice(1)) {
-                offscreen.lineTo(offsetX + (element.x + point[0]) * scale, offsetY + (element.y + point[1]) * scale)
-              }
-              offscreen.lineWidth = Math.max(1, ratio * 0.8)
-              offscreen.stroke()
-            } else if (element.type === 'frame') {
-              offscreen.globalAlpha = 0.25
-              offscreen.fillRect(x, y, w, h)
-              offscreen.globalAlpha = 1
-              offscreen.strokeRect(x, y, w, h)
-            } else {
-              offscreen.fillRect(x, y, w, h)
-            }
-          }
-        }
-      }
-
-      context.drawImage(content, 0, 0)
-      if (!reportedRef.current) {
-        reportedRef.current = true
-        reportToHost('minimap-painted', null, { elements: elements.length })
-      }
-      // The viewport rectangle, drawn every tick: cheap and always current.
-      context.strokeStyle = 'rgba(63, 131, 248, 0.95)'
-      context.lineWidth = Math.max(1, ratio)
-      context.strokeRect(
-        offsetX + view.x * scale,
-        offsetY + view.y * scale,
-        Math.max(view.width * scale, 2),
-        Math.max(view.height * scale, 2),
-      )
-    }
-
-    const tick = (now) => {
-      if (disposed) return
-      if (now - last >= MINIMAP_INTERVAL_MS) {
-        last = now
-        paint()
-      }
-      frame = window.requestAnimationFrame(tick)
-    }
-    frame = window.requestAnimationFrame(tick)
-    return () => {
-      disposed = true
-      window.cancelAnimationFrame(frame)
-    }
-  }, [apiRef])
-
-  /** Centre the editor on the scene point under the pointer. */
-  const centreOn = useCallback((event) => {
-    const api = apiRef.current
-    const canvas = canvasRef.current
-    const current = viewRef.current
-    if (api === null || canvas === null || current === null || current.bounds === null) return
-    const rect = canvas.getBoundingClientRect()
-    const ratio = canvas.width / Math.max(rect.width, 1)
-    const width = canvas.width
-    const height = canvas.height
-    const bounds = current.bounds
-    const view = current.view
-    const extentX = Math.max(bounds.maxX - bounds.minX, view.x + view.width - bounds.minX, 1)
-    const extentY = Math.max(bounds.maxY - bounds.minY, view.y + view.height - bounds.minY, 1)
-    const pad = 4 * ratio
-    const scale = Math.min((width - pad * 2) / extentX, (height - pad * 2) / extentY)
-    const offsetX = pad - Math.min(bounds.minX, view.x) * scale
-    const offsetY = pad - Math.min(bounds.minY, view.y) * scale
-    const pointX = ((event.clientX - rect.left) * ratio - offsetX) / scale
-    const pointY = ((event.clientY - rect.top) * ratio - offsetY) / scale
-    const appState = api.getAppState()
-    const zoom = appState.zoom?.value ?? 1
-    if (zoom === 0) return
-    // Keep the gesture out of the undo stack: moving the viewport is not an edit.
-    api.updateScene({
-      appState: {
-        scrollX: (appState.width ?? 0) / (2 * zoom) - pointX,
-        scrollY: (appState.height ?? 0) / (2 * zoom) - pointY,
-      },
-      captureUpdate: CaptureUpdateAction.NEVER,
-    })
-  }, [apiRef])
-
-  return (
-    <canvas
-      ref={canvasRef}
-      className="dxc-minimap"
-      width={MINIMAP_WIDTH}
-      height={MINIMAP_HEIGHT}
-      style={{ width: MINIMAP_WIDTH, height: MINIMAP_HEIGHT }}
-      onPointerDown={event => {
-        event.currentTarget.setPointerCapture(event.pointerId)
-        centreOn(event)
-      }}
-      onPointerMove={event => {
-        if (event.buttons !== 1) return
-        centreOn(event)
-      }}
-    />
-  )
-}
-
 /** How often the panel asks for agent operations. */
 const OPS_INTERVAL_MS = 1200
 /** Quiet period before an edit is written back to disk. */
 const SAVE_DELAY_MS = 450
 /** How long the "agent updated" hint stays on screen. */
 const HINT_MS = 4000
-/** Navigator thumbnail size, in CSS pixels. */
-const MINIMAP_WIDTH = 132
 /** The glyph on a split button's format caret. */
 const CARET = '\u25BE'
 
@@ -336,9 +102,6 @@ const CARET = '\u25BE'
  * banner instead of a second live editor.
  */
 const editorClaims = new Map()
-const MINIMAP_HEIGHT = 96
-/** How often the navigator catches up with the scene, in ms. */
-const MINIMAP_INTERVAL_MS = 120
 /** Default pixel multiplier for exports; 1 is Excalidraw's own default and looks soft. */
 const EXPORT_SCALE = 2
 /** Storage key holding the canvas this browser showed last. */
@@ -720,6 +483,7 @@ function renderPanel(props) {
 
   const apiRef = useRef(null)
   const generationSyncRef = useRef(null)
+  const minimapSyncRef = useRef(null)
   const canvasBoxRef = useRef(null)
   const revRef = useRef('0:0')
   const baseSceneRef = useRef(null)
@@ -2248,7 +2012,9 @@ function renderPanel(props) {
   }, [])
 
   const onChange = useCallback((elements, appState) => {
+    const stamp = sceneStamp(elements, appState?.viewBackgroundColor)
     generationSyncRef.current?.(elements, appState)
+    minimapSyncRef.current?.(elements, appState, stamp)
     if (suppressRef.current) return
     // Only the owning panel writes: a second view is read-only, and this guard
     // covers the frames between taking the lock away and React applying it.
@@ -2256,7 +2022,6 @@ function renderPanel(props) {
     // A pointer move fires this dozens of times a second; the change stamp is
     // O(elements) with no string building, so a drag stays cheap on a stroked
     // canvas, while the exact fingerprint is only built when a save is due.
-    const stamp = sceneStamp(elements, appState?.viewBackgroundColor)
     if (stamp === stampRef.current) return
     stampRef.current = stamp
     const api = apiRef.current
@@ -2792,7 +2557,7 @@ function renderPanel(props) {
             }}
           />
           {assetLibrary}
-          <CanvasMinimap apiRef={apiRef} />
+          <CanvasMinimap apiRef={apiRef} syncRef={minimapSyncRef} />
         </div>
       )}
 
