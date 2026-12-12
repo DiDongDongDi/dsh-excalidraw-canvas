@@ -1092,10 +1092,6 @@ export const PANEL_CSS = `
 @keyframes dxc-gen-spin {
   to { transform: rotate(360deg); }
 }
-@keyframes dxc-gen-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
 .dxc-gen-overlay {
   position: absolute;
   inset: 0;
@@ -1118,6 +1114,8 @@ export const PANEL_CSS = `
 }
 .dxc-gen-card {
   position: absolute;
+  top: 0;
+  left: 0;
   box-sizing: border-box;
   border-radius: 10px;
   border: 1.5px dashed color-mix(in srgb, var(--color-primary, #6965db) 60%, transparent);
@@ -1127,9 +1125,6 @@ export const PANEL_CSS = `
     color-mix(in srgb, var(--color-primary, #6965db) 12%, var(--dxc-gen-surface)) 50%,
     color-mix(in srgb, var(--dxc-gen-surface) 90%, transparent) 75%
   );
-  background-size: 260% 100%;
-  animation: dxc-gen-shimmer 2.4s linear infinite;
-  backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1139,17 +1134,27 @@ export const PANEL_CSS = `
 }
 .dxc-gen-card--replace {
   background: color-mix(in srgb, var(--dxc-gen-surface) 64%, transparent);
-  animation: none;
-  backdrop-filter: blur(5px);
 }
 .dxc-gen-card--error {
-  animation: none;
   border-style: solid;
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e03131) 70%, transparent);
   background: color-mix(in srgb, var(--dxc-gen-surface) 92%, var(--dsw-alias-state-error-primary, #e03131) 8%);
 }
-.dxc-gen-card--compact {
-  padding: 4px;
+.dxc-gen-card[hidden],
+.dxc-gen-card[data-compact] .dxc-gen-error-text,
+.dxc-gen-card[data-compact]:not(.dxc-gen-card--error) .dxc-gen-body > :not(.dxc-gen-spinner) {
+  display: none;
+}
+.dxc-gen-card[data-compact] {
+  padding: 0;
+}
+.dxc-gen-card[data-tiny]:not(.dxc-gen-card--error) {
+  overflow: visible;
+}
+.dxc-gen-card[data-tiny] .dxc-gen-close {
+  top: calc(50% - 11px);
+  left: calc(100% + 4px);
+  right: auto;
 }
 .dxc-gen-body {
   display: flex;
@@ -1161,13 +1166,22 @@ export const PANEL_CSS = `
   text-align: center;
 }
 .dxc-gen-spinner {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2.5px solid color-mix(in srgb, var(--color-primary, #6965db) 24%, transparent);
-  border-top-color: var(--color-primary, #6965db);
-  animation: dxc-gen-spin 0.8s linear infinite;
+  display: block;
+  width: 24px;
+  height: 24px;
+  color: var(--color-primary, #6965db);
   flex: 0 0 auto;
+}
+.dxc-gen-card[data-compact] .dxc-gen-spinner {
+  width: 18px;
+  height: 18px;
+}
+.dxc-gen-spinner circle:last-child {
+  transform-origin: 50% 50%;
+  animation: dxc-gen-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dxc-gen-spinner circle:last-child { animation: none; }
 }
 .dxc-gen-badge {
   display: inline-flex;

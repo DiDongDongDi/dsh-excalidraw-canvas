@@ -11,7 +11,9 @@ const DEFAULT_GAP = 44
 const DEFAULT_SINGLE_HEIGHT = 420
 const DEFAULT_SVG_LONG_EDGE = 760
 const COMPACT_MIN_WIDTH = 140
-const COMPACT_MIN_HEIGHT = 96
+// Ring, mode, profile, two lines of prompt, timer and their spacing.
+const RUNNING_MIN_HEIGHT = 164
+const ERROR_MIN_HEIGHT = 96
 
 function round1(n) {
   return Math.round(n * 10) / 10
@@ -191,7 +193,8 @@ export function projectJobToViewport(job, elements, appState) {
   const height = sceneRect.height * zoom
 
   const visible = left + width >= -20 && left <= viewportW + 20 && top + height >= -20 && top <= viewportH + 20
-  const compact = width < COMPACT_MIN_WIDTH || height < COMPACT_MIN_HEIGHT
+  const minHeight = job.status === 'error' ? ERROR_MIN_HEIGHT : RUNNING_MIN_HEIGHT
+  const compact = width < COMPACT_MIN_WIDTH || height < minHeight
   return {
     visible,
     compact,

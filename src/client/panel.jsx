@@ -718,6 +718,7 @@ function renderPanel(props) {
   const navigationRevision = navigation?.revision ?? 0
 
   const apiRef = useRef(null)
+  const generationSyncRef = useRef(null)
   const canvasBoxRef = useRef(null)
   const revRef = useRef('0:0')
   const baseSceneRef = useRef(null)
@@ -2221,6 +2222,7 @@ function renderPanel(props) {
   }, [])
 
   const onChange = useCallback((elements, appState) => {
+    generationSyncRef.current?.(elements, appState)
     if (suppressRef.current) return
     // Only the owning panel writes: a second view is read-only, and this guard
     // covers the frames between taking the lock away and React applying it.
@@ -2731,6 +2733,7 @@ function renderPanel(props) {
             t={t}
           />
           <GenerationOverlay
+            syncRef={generationSyncRef}
             apiRef={apiRef}
             jobs={visibleGenerationJobs}
             t={t}

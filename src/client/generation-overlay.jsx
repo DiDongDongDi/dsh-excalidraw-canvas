@@ -3,17 +3,15 @@
  * Canvas image generation (both panel-initiated and Agent-initiated).
  *
  * Pure visual overlay: never mutates Excalidraw scene elements, autosave files,
- * or the Undo stack. Tracks pan/zoom/target drags at 60ms cadence with zero
+ * or the Undo stack. Tracks pan/zoom/target drags on scene changes with zero
  * re-renders while idle, and keeps the Canvas fully interactive (`pointer-events: none`
  * everywhere except the card's Cancel / Retry / Close buttons).
  *
  * @module dsh-excalidraw-canvas/client/generation-overlay
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CaptureUpdateAction } from '@excalidraw/excalidraw'
 import { projectJobToViewport } from './generation-jobs.js'
-
-const POLL_MS = 60
 
 function formatElapsed(startedAt, now) {
   const sec = Math.max(0, Math.floor((now - (startedAt || now)) / 1000))
@@ -38,21 +36,54 @@ function modeBadgeText(job, t) {
   return `${prefix}${base}${layersSuffix}`
 }
 
+// Move the card during Excalidraw's own update, before the browser paints.
+// React owns the content. A pan only changes the composited translation.
+function trackCard(card, job) {
+  let previous
+  return (elements, appState) => {
+    const box = projectJobToViewport(job, elements, appState)
+    if (previous?.visible !== box.visible) card.hidden = !box.visible
+    if (!box.visible) {
+      previous = box
+      return
+    }
+    if (!previous?.visible || previous.left !== box.left || previous.top !== box.top) {
+      card.style.transform = `translate3d(${box.left}px, ${box.top}px, 0)`
+    }
+    if (!previous?.visible || previous.width !== box.width || previous.height !== box.height) {
+      card.style.width = `${box.width}px`
+      card.style.height = `${box.height}px`
+      // Move the close button outside when its corner would overlap the ring.
+      card.toggleAttribute('data-tiny', box.width < 76 && box.height < 76)
+    }
+    if (!previous?.visible || previous.compact !== box.compact) card.toggleAttribute('data-compact', box.compact)
+    previous = box
+  }
+}
+
 /**
  * Overlay rendering all active & errored generation placeholder cards for the
  * currently displayed Canvas.
- * @param props - `{ apiRef, jobs, t, onCancel, onRetry, onDismiss }`.
  */
 export function GenerationOverlay(props) {
-  const { apiRef, jobs, t, dark = false, onCancel, onRetry, onDismiss } = props
-  const [rects, setRects] = useState({})
+  const { apiRef, syncRef, jobs, t, dark = false, onCancel, onRetry, onDismiss } = props
+  const overlayRef = useRef(null)
   const [now, setNow] = useState(() => Date.now())
-  const sigRef = useRef('')
   const seenFocusRef = useRef(new Set())
-  const jobsRef = useRef(jobs)
-  jobsRef.current = jobs
 
   const hasRunning = jobs.some(job => job.status === 'running')
+
+  // onChange also covers initial scenes that finish loading after this overlay mounts.
+  useLayoutEffect(() => {
+    if (!jobs.length) return
+    const cards = jobs.map((job, index) => trackCard(overlayRef.current.children[index], job))
+    syncRef.current = (elements, appState) => {
+      for (const sync of cards) sync(elements, appState)
+    }
+    const api = apiRef.current
+    if (api) syncRef.current(api.getSceneElements(), api.getAppState())
+    return () => { syncRef.current = null }
+  }, [apiRef, syncRef, jobs])
 
   // 1-second elapsed timer only while at least one job is running.
   useEffect(() => {
@@ -93,76 +124,20 @@ export function GenerationOverlay(props) {
     }
   }, [apiRef, jobs])
 
-  // Track Excalidraw viewport pan/zoom & live target drags for active placeholders.
-  useEffect(() => {
-    if (jobs.length === 0) {
-      if (sigRef.current !== '') {
-        sigRef.current = ''
-        setRects({})
-      }
-      return undefined
-    }
-    let frame = 0
-    let disposed = false
-    let last = 0
-    const sync = (ts) => {
-      if (disposed) return
-      if (ts - last >= POLL_MS) {
-        last = ts
-        const api = apiRef.current
-        if (api) {
-          const elements = api.getSceneElements?.() ?? []
-          const appState = api.getAppState?.()
-          const nextMap = {}
-          const sigParts = []
-          for (const job of jobsRef.current) {
-            const p = projectJobToViewport(job, elements, appState)
-            nextMap[job.id] = p
-            sigParts.push(`${job.id}:${p.visible ? 1 : 0}:${p.compact ? 1 : 0}:${p.left}:${p.top}:${p.width}:${p.height}`)
-          }
-          const sig = sigParts.join('|')
-          if (sig !== sigRef.current) {
-            sigRef.current = sig
-            setRects(nextMap)
-          }
-        }
-      }
-      frame = window.requestAnimationFrame(sync)
-    }
-    frame = window.requestAnimationFrame(sync)
-    return () => {
-      disposed = true
-      window.cancelAnimationFrame(frame)
-    }
-  }, [apiRef, jobs.length])
-
   if (jobs.length === 0) return null
 
   return (
-    <div className={`dxc-gen-overlay ${dark ? 'dxc-gen-overlay--dark' : 'dxc-gen-overlay--light'}`} aria-live="polite">
+    <div ref={overlayRef} className={`dxc-gen-overlay ${dark ? 'dxc-gen-overlay--dark' : 'dxc-gen-overlay--light'}`} aria-live="polite">
       {jobs.map((job) => {
-        const box = rects[job.id]
-        if (!box || !box.visible) return null
-        const isReplace = job.anchor === 'replace'
         const isError = job.status === 'error'
         const canControl = job.source !== 'agent'
         const badge = modeBadgeText(job, t)
         return (
-          <div
-            key={job.id}
-            className={[
-              'dxc-gen-card',
-              isReplace ? 'dxc-gen-card--replace' : '',
-              isError ? 'dxc-gen-card--error' : '',
-              box.compact ? 'dxc-gen-card--compact' : '',
-            ].filter(Boolean).join(' ')}
-            style={{
-              left: `${box.left}px`,
-              top: `${box.top}px`,
-              width: `${box.width}px`,
-              height: `${box.height}px`,
-            }}
-          >
+          <div key={job.id} hidden className={[
+            'dxc-gen-card',
+            job.anchor === 'replace' ? 'dxc-gen-card--replace' : '',
+            isError ? 'dxc-gen-card--error' : '',
+          ].filter(Boolean).join(' ')}>
             {canControl && !isError && (
               <button
                 type="button"
@@ -178,7 +153,7 @@ export function GenerationOverlay(props) {
             {isError ? (
               <div className="dxc-gen-body">
                 <span className="dxc-gen-badge dxc-gen-badge--error">{t('job.failed')}</span>
-                {!box.compact && job.error && (
+                {job.error && (
                   <p className="dxc-gen-error-text" title={job.error}>{job.error}</p>
                 )}
                 {canControl && (
@@ -208,24 +183,23 @@ export function GenerationOverlay(props) {
               </div>
             ) : (
               <div className="dxc-gen-body">
-                <span className="dxc-gen-spinner" aria-hidden="true" />
-                {!box.compact && (
-                  <>
-                    <span className="dxc-gen-badge">{badge}</span>
-                    {(job.profileLabel || job.profile) && (
-                      <span
-                        className="dxc-job-profile"
-                        title={job.profileLabel || (job.profile === 'default' ? t('ai.profileDefaultShort') : job.profile)}
-                      >
-                        {job.profileLabel || (job.profile === 'default' ? t('ai.profileDefaultShort') : job.profile)}
-                      </span>
-                    )}
-                    {job.prompt && (
-                      <p className="dxc-gen-prompt" title={job.prompt}>{job.prompt}</p>
-                    )}
-                    <span className="dxc-gen-timer">{formatElapsed(job.startedAt, now)}</span>
-                  </>
+                <svg className="dxc-gen-spinner" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <circle cx="12" cy="12" r="10" opacity="0.22" />
+                  <circle cx="12" cy="12" r="10" strokeDasharray="17 46" strokeLinecap="round" />
+                </svg>
+                <span className="dxc-gen-badge">{badge}</span>
+                {(job.profileLabel || job.profile) && (
+                  <span
+                    className="dxc-job-profile"
+                    title={job.profileLabel || (job.profile === 'default' ? t('ai.profileDefaultShort') : job.profile)}
+                  >
+                    {job.profileLabel || (job.profile === 'default' ? t('ai.profileDefaultShort') : job.profile)}
+                  </span>
                 )}
+                {job.prompt && (
+                  <p className="dxc-gen-prompt" title={job.prompt}>{job.prompt}</p>
+                )}
+                <span className="dxc-gen-timer">{formatElapsed(job.startedAt, now)}</span>
               </div>
             )}
           </div>

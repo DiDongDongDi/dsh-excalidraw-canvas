@@ -116,6 +116,16 @@ test('projectJobToViewport tracks live dragged replace target and switches to co
   assert.equal(fallback.top, 80)
 })
 
+test('short landscape placeholders keep the whole spinner visible when zoomed out', () => {
+  const job = {
+    status: 'running', profile: 'default', prompt: 'A long prompt '.repeat(12),
+    rect: { x: 0, y: 0, width: 400, height: 225 },
+  }
+  const view = { width: 1200, height: 800, zoom: { value: 0.5 } }
+  assert.equal(projectJobToViewport(job, [], view).compact, true)
+  assert.equal(projectJobToViewport(job, [], { ...view, zoom: { value: 1 } }).compact, false)
+})
+
 test('mergeHostAndLocalJobs isolates by canvasKey and deduplicates panel jobs echoed by Host', () => {
   const local = [
     { id: 'local-1', canvasKey: 'name:poster', source: 'panel', status: 'running' },
