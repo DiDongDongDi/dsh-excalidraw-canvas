@@ -1,3 +1,18 @@
+// Follow the editor's own layout switch, including when only the pane resizes.
+const mobile = '.dxc-canvas:has(> .excalidraw--mobile .App-bottom-bar)'
+const editing = mobile + ':has(.App-toolbar-content > .ToolIcon_type_button--show)'
+
+// Make room for a second row when the native actions fill the footer.
+const twoRows = root => `
+  ${root} .App-bottom-bar .App-toolbar-content { padding-top:46px;justify-content:space-between }
+  ${root} .App-bottom-bar .App-toolbar-content > div:last-child { margin-left:0 }
+  ${root} .App-toolbar-content .dropdown-menu--mobile { bottom:93px }
+  ${root} > .dal, ${root} > .dxc-minimap {
+    --dxc-row-bottom:60px;
+    --dxc-footer-clearance:112px;
+  }
+`
+
 export const DOCK_CSS = `
 .dxc-dock {
   position:absolute; left:50%; bottom:20px; transform:translateX(-50%); z-index:12;
@@ -41,6 +56,8 @@ export const DOCK_CSS = `
 .dxc-dock textarea::placeholder { color:var(--soft);opacity:.85 }
 .dxc-dock:focus-within { border-color:color-mix(in srgb,var(--brand) 48%,var(--line)) }
 .dxc-dock footer { border-top:1px solid var(--line); padding-top:10px }
+.dxc-gif-options { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; color:var(--soft) }
+.dxc-gif-options small { margin-left:auto; font-variant-numeric:tabular-nums }
 .dal.dxc-dock select,.dxc-dock-model { cursor:pointer; height:30px; padding:0 6px; border-radius:8px; background:var(--surface); max-width:100% }
 .dxc-dock-model { position:relative; padding:0 10px; max-width:160px;flex-wrap:nowrap }
 .dxc-dock-model span,.dxc-dock-case span { white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
@@ -86,4 +103,40 @@ export const DOCK_CSS = `
 @container dxc (max-width:390px) {
   .dxc-dock-model { max-width:100% }
 }
+
+/* The mobile footer has a 32px tool row, 8px padding and a 14px inset.
+   Keep the native selection tools together on the left and history on the right. */
+${mobile} {
+  --dxc-row-bottom:22px;
+  --dxc-footer-clearance:74px;
+}
+${mobile} .App-bottom-bar .App-toolbar-content { justify-content:flex-start;gap:4px }
+${mobile} .App-bottom-bar .App-toolbar-content > div:last-child { margin-left:auto }
+${mobile} .dal .dal-launch {
+  top:auto;bottom:var(--dxc-row-bottom);right:calc(50% + 52px);
+  height:32px;min-width:0;padding:0 10px;gap:6px;background:transparent;
+  white-space:nowrap;
+}
+${mobile} .dal .dg-launch { left:calc(50% + 52px);right:auto }
+${mobile} .dal .dal-launch:hover { background:var(--surface) }
+${mobile} .dal .dal-launch[aria-expanded=true] { background:var(--tint) }
+${mobile} .dxc-dock[data-open=false] {
+  bottom:var(--dxc-row-bottom);box-shadow:none;border:0;background:transparent;
+}
+${mobile} .dxc-dock .dxc-dock-launch {
+  min-height:32px;height:32px;padding:0 10px;border-radius:7px;
+}
+${mobile} .dxc-minimap { right:14px;bottom:var(--dxc-footer-clearance) }
+${mobile} .dal-panel, ${mobile} .dxc-dock[data-open=true] {
+  top:auto;bottom:var(--dxc-footer-clearance);max-height:calc(100% - var(--dxc-footer-clearance) - 12px);
+}
+${mobile} .dxc-dock[data-open=true] { left:50%;max-width:calc(100% - 28px) }
+${mobile}:has(.dxc-dock[data-open=true],.App-mobile-menu,.dropdown-menu--mobile) .dxc-minimap { visibility:hidden }
+${mobile}:has(.App-mobile-menu,.dropdown-menu--mobile) :is(.dxc-selection-bar,.dal-panel,.dxc-dock[data-open=true]) { visibility:hidden }
+@container dxc (max-width:600px) {
+  ${mobile} .dal .dal-launch { width:32px;padding:0 }
+  ${mobile} .dal-launch span { display:none }
+}
+@container dxc (max-width:510px) { ${twoRows(editing)} }
+@container dxc (max-width:360px) { ${twoRows(mobile)} }
 `

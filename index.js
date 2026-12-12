@@ -1,10 +1,9 @@
 /**
  * Host half of `dsh-excalidraw-canvas`.
  *
- * Owns the canvas documents, the queue of pending agent operations, the HTTP
- * surface the browser half talks to, and the three agent tools. All geometry is
- * computed in the browser, where Excalidraw can measure text; this half only
- * validates intent and stores bytes.
+ * Owns canvas documents, image backends and agent tools. The optional Web
+ * service connects open panels to the host. Without a panel the host applies
+ * changes directly to the workspace document.
  *
  * @module dsh-excalidraw-canvas
  */
@@ -29,6 +28,9 @@ import {
 import { exportSceneHeadless } from './src/host/headless-export.js'
 import { commitWithRetry } from './src/host/guarded-write.js'
 import { clampConcurrency, publicImageConfig, resolveImageBackend, saveImageConfig, testImageBackend } from './src/host/image-settings.js'
+import { gifInfo } from './src/host/gif-info.js'
+import { gifError, gifReferenceRatio, supportsGif } from './src/shared/gif.js'
+import { repairSceneOrder } from './src/shared/scene-order.js'
 import { decomposeImage, generateImagesBatch, generateLayeredSvg, inferGeminiAspectRatio, inpaintWithMask, segmentImage, upscaleImage } from './src/host/image-generator.js'
 import { buildLayeredSvgPlacements, parseSvgToLayers } from './src/host/svg-layers.js'
 import { readStorageSettings, saveStorageSettings } from './src/host/storage-settings.js'
@@ -50,7 +52,7 @@ import { createGallery } from './src/host/gallery.js'
 import { parseMermaid } from './mermaid.js'
 
 export const name = 'excalidraw'
-export const inject = ['tools', 'webServer']
+export const inject = ['tools']
 
 /** Model-facing configuration. */
 /**
@@ -669,6 +671,7 @@ export async function apply(ctx, config) {
   const PANEL_ACTIVE_MS = 3500
   /** Canvas names whose panel an agent asked the browser to open. */
   const openRequests = new Map()
+  let webAvailable = false
   /** What the browser half reported about its own activation, newest last. */
   const clientLog = []
   /** Recent requests, so a failing browser call is diagnosable from the Host. */
@@ -744,7 +747,7 @@ export async function apply(ctx, config) {
    * @param identity - resolved canvas identity.
    */
   const requestOpen = (identity) => {
-    if (config.openOnDraw !== true) return
+    if (!webAvailable || config.openOnDraw !== true) return
     const workspace = workspaceOf(ctx, config, identity.session)
     const hasSession = typeof identity.session === 'string' && identity.session !== ''
     const address = identity.file === undefined || !hasSession
@@ -804,8 +807,12 @@ export async function apply(ctx, config) {
   }
 
   // ---------------------------------------------------------------------------
+  // The agent tools run in all profiles. Bind just the routes to the lifetime
+  // of the optional Web service, including when it starts after this plugin.
+  const routes = []
+  const webRoute = (route, label) => routes.push({ route, label })
   const gallery = createGallery({ ctx, lock: withDocumentLock, sniff: bytes => sniffImage(bytes) })
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/gallery`,
     handler: async (request, response) => {
@@ -823,7 +830,7 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: error.message })
       }
     },
-  }), 'dsh-excalidraw-canvas: reference gallery')
+  }, 'dsh-excalidraw-canvas: reference gallery')
 
   const libraryFor = root => assetLibrary({
     root,
@@ -835,7 +842,7 @@ export async function apply(ctx, config) {
     },
   })
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/library`,
     handler: async (request, response) => {
@@ -868,7 +875,7 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: error.message })
       }
     },
-  }), 'dsh-excalidraw-canvas: workspace asset library')
+  }, 'dsh-excalidraw-canvas: workspace asset library')
 
   // A failed library update must not turn a successful canvas save into a conflict.
   // A later scan retries documents whose revisions have not been indexed.
@@ -884,13 +891,13 @@ export async function apply(ctx, config) {
 
   // Browser routes
   // ---------------------------------------------------------------------------
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'prefix',
     path: FONT_ROUTE,
     handler: (request, response) => serveFont(request, response),
-  }), 'dsh-excalidraw-canvas: bundled fonts')
+  }, 'dsh-excalidraw-canvas: bundled fonts')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/state`,
     handler: async (request, response) => {
@@ -914,9 +921,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: canvas inventory')
+  }, 'dsh-excalidraw-canvas: canvas inventory')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/hello`,
     handler: async (request, response) => {
@@ -935,7 +942,7 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: client heartbeat')
+  }, 'dsh-excalidraw-canvas: client heartbeat')
 
   /** Cache immutable sidecar file dimensions/bytes keyed by absolute path. */
   const sidecarFileInfoCache = new Map()
@@ -1030,7 +1037,7 @@ export async function apply(ctx, config) {
     return `plugins/dsh-excalidraw-canvas/api/asset-file?${params.toString()}`
   }
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/scene`,
     handler: async (request, response) => {
@@ -1067,9 +1074,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: scene read')
+  }, 'dsh-excalidraw-canvas: scene read')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/asset-file`,
     handler: async (request, response) => {
@@ -1099,9 +1106,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: sidecar asset read')
+  }, 'dsh-excalidraw-canvas: sidecar asset read')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/save`,
     handler: async (request, response) => {
@@ -1185,9 +1192,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: scene save')
+  }, 'dsh-excalidraw-canvas: scene save')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/ops`,
     handler: async (request, response) => {
@@ -1222,9 +1229,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: operation queue')
+  }, 'dsh-excalidraw-canvas: operation queue')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/asset`,
     handler: async (request, response) => {
@@ -1273,9 +1280,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: export asset')
+  }, 'dsh-excalidraw-canvas: export asset')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/image-config`,
     handler: async (request, response) => {
@@ -1291,9 +1298,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 400, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: image backend config')
+  }, 'dsh-excalidraw-canvas: image backend config')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/image-config/test`,
     handler: async (request, response) => {
@@ -1305,9 +1312,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 400, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: image backend probe')
+  }, 'dsh-excalidraw-canvas: image backend probe')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/generate`,
     handler: async (request, response) => {
@@ -1326,9 +1333,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: image generate')
+  }, 'dsh-excalidraw-canvas: image generate')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/storage-config`,
     handler: async (request, response) => {
@@ -1347,9 +1354,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: storage config')
+  }, 'dsh-excalidraw-canvas: storage config')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/storage/stats`,
     handler: async (request, response) => {
@@ -1371,9 +1378,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: storage stats')
+  }, 'dsh-excalidraw-canvas: storage stats')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/storage/gc`,
     handler: async (request, response) => {
@@ -1419,9 +1426,9 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: storage gc')
+  }, 'dsh-excalidraw-canvas: storage gc')
 
-  ctx.effect(() => ctx.webServer.register({
+  webRoute({
     kind: 'exact',
     path: `${ROUTE}/api/storage/migrate`,
     handler: async (request, response) => {
@@ -1466,7 +1473,21 @@ export async function apply(ctx, config) {
         sendJson(response, error.status ?? 500, { error: String(error.message ?? error) })
       }
     },
-  }), 'dsh-excalidraw-canvas: storage migrate')
+  }, 'dsh-excalidraw-canvas: storage migrate')
+
+  ctx.inject(['webServer'], web => {
+    for (const { route, label } of routes) {
+      web.effect(() => web.webServer.register(route), label)
+    }
+    web.effect(() => {
+      webAvailable = true
+      return () => {
+        webAvailable = false
+        panelSeen.clear()
+        openRequests.clear()
+      }
+    }, 'dsh-excalidraw-canvas: web lifecycle')
+  })
 
   // Register the bundled `excalidraw-design` skill through DSH's canonical
   // `skills.registerProvider` API (with `skills.register` fallback for minimal
@@ -1485,18 +1506,14 @@ export async function apply(ctx, config) {
       return
     }
     const stripFrontmatter = (raw) => raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
+    // The bundled skill uses single-line, plain-text catalog fields. Both
+    // registration paths advertise the same triggers as the packaged file.
+    const header = initialRaw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? ''
+    const field = key => header.split(/\r?\n/).find(line => line.startsWith(key + ':'))?.slice(key.length + 1).trim()
     const skillMeta = {
       name: 'excalidraw-design',
-      description: 'Design posters, editable Layered SVG graphics, illustrations, visual assets, sketch-to-image redraws, '
-        + 'Hard Mask Inpainting, 2K/4K Image Upscale, multi-layer RGBA depth compositions (segmentation, decomposition, '
-        + 'matting), and editable Excalidraw/Mermaid diagrams directly on the DSH Excalidraw canvas with the '
-        + 'excalidraw_* tools.',
-      whenToUse: 'The user asks to design or create a poster, editable-text poster, Layered SVG, banner, promo visual, '
-        + 'illustration, moodboard, sketch redraw, pixel-locked mask inpaint, or 2K/4K upscale; to split an image into '
-        + 'layers, 分层, 拆层, 抠图, 抠出主体, 转可编辑图层, 局部遮罩重绘, 高清放大, make a parallax/depth stack, segment a '
-        + 'subject, or fix a layer stack that does not line up; or to draw, sketch, diagram, or update a flow, '
-        + 'architecture, sequence, ER, swimlane, state, class, mindmap, quadrant, gantt, funnel, pyramid, or Mermaid '
-        + 'diagram in the Excalidraw canvas panel.',
+      description: field('description'),
+      whenToUse: field('whenToUse'),
       invocation: { modelInvocable: true, userInvocable: true },
     }
     if (typeof skills.registerProvider === 'function') {
@@ -2100,6 +2117,7 @@ export async function apply(ctx, config) {
     // Read-transform-write with a retry: a panel save or an outside editor can
     // change the file between the read and the write, and its change is merged
     // into rather than replaced (see src/host/guarded-write.js).
+    let writtenFiles
     const committed = await commitWithRetry({
       read: () => readDocument(identity.file),
       write: async (scene, rev) => {
@@ -2117,6 +2135,7 @@ export async function apply(ctx, config) {
         }
         const meta = {}
         const written = await writeDocument(identity.file, scene, rev, renderedBytes, meta)
+        if (op.kind === 'images') writtenFiles = meta.writtenScene?.files
         await collectAssets(identity, meta.writtenScene, written)
         return written
       },
@@ -2124,7 +2143,7 @@ export async function apply(ctx, config) {
       attempts: 2,
     })
     if (committed.ok === true) {
-      return { answered: true, applied: true, detail: committed.detail, background: true, attempts: committed.attempts }
+      return { answered: true, applied: true, detail: committed.detail, writtenFiles, background: true, attempts: committed.attempts }
     }
     return {
       answered: true,
@@ -2189,7 +2208,7 @@ export async function apply(ctx, config) {
           detail.removed = removeIds.size
         }
         const added = hostImageElements(op.placements ?? [], op.frames ?? [])
-        elements = normalizeFrameChildrenOrder([...elements, ...added])
+        elements = repairSceneOrder(normalizeFrameChildrenOrder([...elements, ...added]))
         detail.added = added.length
       } else if (op.kind === 'clear') {
         elements = []
@@ -2247,7 +2266,7 @@ export async function apply(ctx, config) {
     description:
       'Read an Excalidraw canvas from the workspace, or list the canvases that exist. '
       + 'Returns every node id, label, shape and position plus the arrows between them, so a later '
-      + 'excalidraw_edit can name what it changes. Omit `name` to list canvases.',
+      + 'excalidraw_edit can name what it changes. Omit `name` to discover recently polling panels and configured image profiles, including GIF model compatibility. A polling panel may have no selection.',
     parameters: {
       name: { type: 'string', description: 'Canvas name without the .excalidraw extension.' },
     },
@@ -2266,6 +2285,20 @@ export async function apply(ctx, config) {
               properties: {
                 name: { type: 'string', required: true },
                 elementCount: { type: 'integer', required: true },
+                panelActive: { type: 'boolean' },
+              },
+            },
+          },
+          imageProfiles: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', required: true },
+                provider: { type: 'string', required: true },
+                model: { type: 'string', required: true },
+                gifModel: { type: 'boolean', required: true },
               },
             },
           },
@@ -2303,26 +2336,38 @@ export async function apply(ctx, config) {
       const session = exec?.agent?.session?.id
       if (args.name === undefined || args.name.trim() === '') {
         const listed = await listCanvases(ctx, config, session)
-        const canvases = listed.canvases.map(canvas => ({ name: canvas.name, elementCount: canvas.elementCount }))
+        const canvases = listed.canvases.map(canvas => ({
+          name: canvas.name,
+          elementCount: canvas.elementCount,
+          panelActive: isPanelActive(resolve(listed.root, canvas.path)),
+        }))
+        let imageProfiles = []
         let summary = canvases.length === 0
-          ? `No canvases yet in ${listed.folder}. Create one with excalidraw_draw.`
-          : `Canvases in ${listed.folder}:\n${canvases.map(canvas => `- ${canvas.name} (${canvas.elementCount} elements)`).join('\n')}`
+          ? `No saved canvases in this workspace.`
+          : `Canvases in ${listed.folder}:\n${canvases.map(canvas => `- ${canvas.name} (${canvas.elementCount} elements)${canvas.panelActive ? ' [panel recently active]' : ''}`).join('\n')}`
+        if (!canvases.some(canvas => canvas.panelActive)) {
+          summary += '\nNo active panel. For a live selection request, stop here and ask for the source. Do not search files or use Computer Use. Explicit files, attachments and saved image IDs still work.'
+        }
         try {
           const imgCfg = await publicImageConfig(config)
-          const configuredProfiles = [
+          imageProfiles = [
             ...(imgCfg.defaultBackend?.configured ? [imgCfg.defaultBackend] : []),
             ...(imgCfg.profiles ?? []).filter(p => p.configured),
-          ]
-          if (configuredProfiles.length > 0) {
+          ].map(({ name, provider, model }) => ({
+            name, provider, model: model ?? '', gifModel: supportsGif(provider, model),
+          }))
+          if (imageProfiles.length > 0) {
             const genTarget = imgCfg.resolvedRoles?.generate?.profile ?? 'default'
             const layerTarget = imgCfg.resolvedRoles?.layering?.profile ?? 'default'
-            const lines = configuredProfiles.map(p => `- ${p.name}: ${p.provider}${p.model ? `/${p.model}` : ''}`)
+            const lines = imageProfiles.map(p =>
+              `- ${p.name}: ${p.provider}${p.model ? `/${p.model}` : ''}${p.gifModel ? ' [GIF model, access unverified]' : ''}`)
             summary += `\n\nImage Backends (roles: generate=${genTarget}, layering=${layerTarget}):\n${lines.join('\n')}`
           }
         } catch {
           // Best-effort backend summary.
         }
-        return { summary, canvases, nodes: [], edges: [] }
+        if (imageProfiles.length === 0) summary += '\nNo configured image profiles found. Ask the user about host configuration. Do not inspect credentials.'
+        return { summary, canvases, imageProfiles, nodes: [], edges: [] }
       }
       const target = resolveTarget(ctx, config, { name: args.name, session })
       const canvas = target.name
@@ -3080,8 +3125,8 @@ export async function apply(ctx, config) {
     name: 'excalidraw_view_selection',
     description:
       'Capture a fresh Selection Snapshot (rendered PNG image + element/provenance summary) from a Canvas. '
-      + 'When the Canvas panel is open, captures whatever the user currently selected (or explicit elementIds/frameId). '
-      + 'When the panel is closed, pass elementIds or frameId to render those elements via headless Chrome.',
+      + 'For a live selection, use the canvas name from context or the sole recently active panel in excalidraw_read({}). Check the returned IDs before editing. '
+      + 'Without a panel, rendering explicit elementIds/frameId requires headless Chrome. To edit one saved image, pass its elementId directly to excalidraw_generate_image.',
     parameters: {
       name: { type: 'string', required: true, description: 'Canvas name (without .excalidraw, or explicit .excalidraw.png/.excalidraw.svg).' },
       elementIds: { type: 'array', items: { type: 'string' }, description: 'Optional explicit element ids to snapshot instead of the current selection.' },
@@ -3131,9 +3176,13 @@ export async function apply(ctx, config) {
       })
 
       if (snapshot.empty === true) {
-        const msg = snapshot.panelClosed
-          ? `Canvas "${target.name}" has no open panel to read an active selection from. Open the Canvas panel and select elements, or pass explicit elementIds/frameId.`
-          : `Nothing is currently selected on Canvas "${target.name}". Ask the user to select the elements or sketch on the Canvas, then retry.`
+        const scoped = args.elementIds?.length || args.frameId
+        const msg = scoped
+          ? `The requested elements or frame were not found on Canvas "${target.name}". Check their IDs with excalidraw_read.`
+          : (snapshot.panelClosed
+            ? `Canvas "${target.name}" has no open panel to read an active selection from.`
+            : `Nothing is currently selected on Canvas "${target.name}".`)
+            + ' STOP: ask the user to select the image or supply a path, attachmentId or image ID. Even a single image on the canvas is not a selection. Do not infer IDs, search files, use Computer Use or generate.'
         return { hasSnapshot: false, selectedCount: 0, digest: msg }
       }
 
@@ -3192,7 +3241,7 @@ export async function apply(ctx, config) {
       if (entry === 'selection' || entry?.selection === true) {
         const snap = await captureSelectionSnapshot(target, { scale: 2 })
         if (snap.empty || !snap.bytes) {
-          throw new Error(`Cannot use "selection" as reference: no active selection on Canvas "${target.name}".`)
+          throw new Error(`Cannot use "selection" as reference: no active selection on Canvas "${target.name}". Ask for an attachmentId, image path or saved image elementId. Do not use Computer Use.`)
         }
         out.push({ bytes: snap.bytes, mimeType: snap.mediaType ?? 'image/png', sourceRef: 'selection' })
         continue
@@ -3206,7 +3255,7 @@ export async function apply(ctx, config) {
         // A hand-drawn sketch is often several strokes; render them as ONE reference
         // image so the model sees the composition instead of loose fragments.
         const ids = entry.elementIds.map(String).filter(id => id !== '')
-        if (ids.length === 0) continue
+        if (ids.length === 0) throw new Error('Expected non-empty elementIds.')
         const snap = await captureSelectionSnapshot(target, { elementIds: ids, scale: 2 })
         if (snap.empty || !snap.bytes) {
           const why = snap.reason ? ` (${String(snap.reason)})` : ''
@@ -3258,7 +3307,9 @@ export async function apply(ctx, config) {
         const mimeType = sniffImage(raw)
         if (!mimeType) throw new Error(`${basename(file)} is not a supported raster image.`)
         out.push({ bytes: raw, mimeType, sourceRef: rawPath })
+        continue
       }
+      throw new Error('Invalid image reference. Provide a path, attachmentId, elementId or selection.')
     }
     return out
   }
@@ -3328,7 +3379,7 @@ export async function apply(ctx, config) {
       return {
         applied: false,
         status: 400,
-        summary: 'No Image Backend is configured. Configure provider, baseUrl, model, and apiKey in the Canvas AI settings (or $DSH_HOME/excalidraw-canvas/image-settings.json), or call an external MCP/image tool and place its output with excalidraw_add_images.',
+        summary: 'No Image Backend is configured. Ask the user to configure a provider in DSH Image settings or the host environment. Do not inspect credentials or use Computer Use.',
         placed: [],
         failed: [],
       }
@@ -3361,7 +3412,21 @@ export async function apply(ctx, config) {
       size: entry.size ?? args.size,
       imageSize: entry.imageSize ?? args.imageSize,
       quality: entry.quality ?? args.quality,
+      outputFormat: entry.outputFormat ?? args.outputFormat,
+      frameCount: entry.frameCount ?? args.frameCount,
+      frameDurationMs: entry.frameDurationMs ?? args.frameDurationMs,
     }))
+    for (const item of preparedItems) {
+      if (item.outputFormat !== 'gif') continue
+      if (!item.size && !item.aspectRatio && references.length === 1) {
+        const [source] = references
+        item.aspectRatio = gifReferenceRatio(readImageDimensions(source.bytes, source.mimeType))
+      }
+      const error = requiresGemini || args.mask
+        ? 'GIF supports ordinary generation and reference edits only.'
+        : gifError(backend, item)
+      if (error) return { applied: false, status: 400, summary: error, placed: [], failed: [] }
+    }
 
     // `mode: "decompose"` uses the model's own layer decomposition: one request
     // returns 3-6 registered full-canvas layers, so no layer is re-composed on
@@ -3423,7 +3488,7 @@ export async function apply(ctx, config) {
       clientJobId,
       canvasKey: target.key,
       source: clientJobId ? 'panel' : 'agent',
-      mode: effectiveMode,
+      mode: preparedItems[0]?.outputFormat === 'gif' ? 'gif' : effectiveMode,
       profile: resolvedBackend.profile ?? null,
       provider: backend.provider || null,
       imageSize: args.imageSize ?? null,
@@ -3623,6 +3688,7 @@ export async function apply(ctx, config) {
         removeIds,
       }, config.applyTimeoutMs, session)
 
+      const svgPath = join(dirname(target.path), savedRawSvg.assetPath).replace(/\\/g, '/')
       const texts = parsedSvg.layers.filter(l => l.kind === 'text')
       const textCount = texts.filter(l => l.opacity > 0 && l.text.trim()).length
       const visualCount = parsedSvg.layers.length - texts.length
@@ -3630,7 +3696,7 @@ export async function apply(ctx, config) {
         ? ` via profile "${resolvedBackend.profile}" (gemini/${generated.model ?? backend.model})`
         : ''
       const desc = describeOutcome(dispatchOutcome, canvas, {
-        done: `Generated Layered SVG on canvas "${canvas}" inside Layer Frame "${frameName}"${profileNote} (${visualCount} visual slice${visualCount === 1 ? '' : 's'} + ${textCount} editable text layer${textCount === 1 ? '' : 's'}; raw SVG saved at ${savedRawSvg.assetPath}).`,
+        done: `Generated Layered SVG on canvas "${canvas}" inside Layer Frame "${frameName}"${profileNote} (${visualCount} visual slice${visualCount === 1 ? '' : 's'} + ${textCount} editable text layer${textCount === 1 ? '' : 's'}; raw SVG saved at ${svgPath}).`,
         failed: 'The open Excalidraw panel refused the Layered SVG placement',
         queued: `Generated Layered SVG (${parsedSvg.layers.length} layers) and queued placement for canvas "${canvas}".`,
       })
@@ -3638,8 +3704,11 @@ export async function apply(ctx, config) {
         applied: desc.applied,
         summary: desc.summary,
         editableTextCount: textCount,
+        canvasName: target.name,
+        canvasPath: target.path,
         placed: [{
           index: 0,
+          path: svgPath,
           fileId: svgPlan.files[0]?.id ?? savedRawSvg.fileId,
           elementId: svgPlan.frameId,
           frameId: svgPlan.frameId,
@@ -3797,6 +3866,7 @@ export async function apply(ctx, config) {
     const generatedSizes = []
     const metadataList = []
     const placedSummary = []
+    const animationReports = []
     const failedSummary = []
     const exportedLayers = []
 
@@ -3865,6 +3935,13 @@ export async function apply(ctx, config) {
         createdAt: new Date().toISOString(),
       }
       metadataList.push({ label: item.label ?? item.layerId, provenance })
+      if (mimeType === 'image/gif') {
+        const info = gifInfo(outcome.bytes)
+        if (info) {
+          const repeat = info.loops === 0 ? 'infinite loop' : info.loops === undefined ? 'no loop extension' : 'loop count ' + info.loops
+          animationReports.push(`GIF item ${index}: ${dims.width}×${dims.height}, ${info.frames} frames, ${info.durationMs} ms per cycle, ${repeat}.`)
+        }
+      }
       placedSummary.push({
         index,
         fileId,
@@ -3877,6 +3954,7 @@ export async function apply(ctx, config) {
       })
       exportedLayers.push({
         layerId: item.layerId || `L${index + 1}`,
+        extension: mimeType === 'image/gif' ? 'gif' : 'png',
         bytes: outcome.bytes,
       })
     }
@@ -3907,7 +3985,7 @@ export async function apply(ctx, config) {
       await mkdir(layersDir, { recursive: true })
       for (const layer of exportedLayers) {
         const safeId = String(layer.layerId).replace(/[^A-Za-z0-9._-]/g, '_')
-        await writeFile(join(layersDir, `${safeId}.png`), layer.bytes)
+        await writeFile(join(layersDir, `${safeId}.${layer.extension}`), layer.bytes)
       }
       const promptsManifest = {
         generatedAt: new Date().toISOString(),
@@ -3967,7 +4045,20 @@ export async function apply(ctx, config) {
       removeIds,
     }, config.applyTimeoutMs, session)
 
+    // A live panel saves the revision itself. Recover the original paths
+    // after its ACK for agent callers, without hydrating image bytes.
+    let writtenFiles = dispatchOutcome.writtenFiles
+    if (!clientJobId && dispatchOutcome.applied && !writtenFiles) {
+      const saved = await readDocument(target.file).catch(() => null)
+      writtenFiles = saved?.scene?.files
+    }
+    const originalPath = fileId => {
+      const entry = writtenFiles?.[fileId]
+      const asset = resolveAssetFilePath(dirname(target.file), entry?.originalAssetPath || entry?.assetPath)
+      return asset ? join(dirname(target.path), asset.assetPath).replace(/\\/g, '/') : undefined
+    }
     const placedWithIds = placedSummary.map((item, idx) => ({
+      path: originalPath(item.fileId),
       ...item,
       elementId: planned.placements[idx + originalOffset]?.id ?? null,
       frameId: planned.placements[idx + originalOffset]?.frameId ?? null,
@@ -3990,6 +4081,7 @@ export async function apply(ctx, config) {
     // already on disk: say so instead of leaving the caller with a bare "null".
     const payloadMb = generatedFiles.reduce((sum, file) => sum + (file.dataURL?.length ?? 0), 0) / (1024 * 1024)
     let summary = desc.summary
+    if (animationReports.length) summary += '\n' + animationReports.join('\n')
     let canvasMb = 0
     try {
       canvasMb = Math.round(statSync(target.file).size / (1024 * 1024))
@@ -4009,6 +4101,8 @@ export async function apply(ctx, config) {
     return {
       applied: desc.applied,
       summary,
+      canvasName: target.name,
+      canvasPath: target.path,
       placed: placedWithIds,
       failed: failedSummary,
     }
@@ -4033,17 +4127,14 @@ export async function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'excalidraw_generate_image',
     description:
-      'Generate or edit raster images via the configured pluggable Image Backend (Gemini Nano Banana, '
-      + 'OpenAI-compatible / Phalanx gateway, or local CLI) and place them directly onto an Excalidraw Canvas '
-      + 'with Image Provenance in customData. Supports single text-to-image, reference-based editing '
-      + '(from active "selection", an existing Canvas elementId, a workspace file, or a DSH attachment), '
-      + 'and placement modes including row, grid, frames (Layer Frames + composite), stack, beside, replace, or explicit x/y. '
-      + 'For depth layers, pick the mode by what must survive: mode="segment" cuts each listed object out of the '
-      + 'reference at its ORIGINAL canvas position and scale (the reliable choice for photos), while mode="decompose" '
-      + 'splits the whole image into 3-6 registered full-canvas layers in one request (good for separable product/poster '
-      + 'scenes, but it re-imagines the foreground and can move it). Never generate the layers one call at a time.',
+      'Generate or edit images and looping GIFs with GPT Image, Nano Banana or another configured backend. '
+      + 'Works headless. Pass named workspace files directly as reference: {path}. The tool checks dimensions, no shell probes needed. Use excalidraw_read({}) to discover image profiles and recent panels. '
+      + 'Match explicit model requests by model ID, pass the corresponding profile name. For GIF use outputFormat="gif" and a GIF model. '
+      + 'For a selected image, verify with excalidraw_view_selection and pass its image elementId. If unavailable, ask for a reference. '
+      + 'Never use Computer Use or inspect credentials. For depth layers, batch object cutouts in one segment call. '
+      + 'Use decompose for reconstructed scenes and svg_layering for editable poster text.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Target Canvas name (created automatically if absent).' },
+      name: { type: 'string', description: 'Omit to create a new background document. Required for selection, element references or target IDs.' },
       prompt: { type: 'string', description: 'Prompt for a single image generation or edit.' },
       items: {
         type: 'array',
@@ -4107,7 +4198,10 @@ export async function apply(ctx, config) {
       transparent: { type: 'boolean', description: 'Request a native RGBA transparent background.' },
       size: { type: 'string', description: 'Optional explicit pixel dimensions (e.g. "1024x1024").' },
       quality: { type: 'string', description: 'Optional provider quality tier.' },
-      placement: { type: 'string', enum: ['row', 'grid', 'frames', 'stack'], description: 'Placement layout on Canvas (default "row").' },
+      outputFormat: { type: 'string', enum: ['gif'], description: 'Omit for still images. GIF requires GPT Image 2.6 Flare or Sunburst with GIF access, mode single and no transparency.' },
+      frameCount: { type: 'number', description: 'GIF frames, 2–16 (default 9).' },
+      frameDurationMs: { type: 'number', description: 'GIF delay per frame in milliseconds, 20–2000 (default 200).' },
+      placement: { type: 'string', enum: ['row', 'grid', 'frames', 'stack'], description: 'Batch layout only. Omit for single images. Use anchor for below, beside or replace.' },
       anchor: { type: 'string', enum: ['below', 'right', 'origin', 'beside', 'replace'], description: 'Anchor relative to existing content or targetId.' },
       targetId: { type: 'string', description: 'Existing element id for anchor "beside" or "replace".' },
       targetIds: { type: 'array', items: { type: 'string' }, description: 'Multiple element ids whose combined bounding box anchors "beside" or "replace".' },
@@ -4129,6 +4223,8 @@ export async function apply(ctx, config) {
         properties: {
           applied: { type: 'boolean', required: true },
           summary: { type: 'string', required: true },
+          canvasName: { type: 'string' },
+          canvasPath: { type: 'string' },
           placed: {
             type: 'array',
             required: true,
@@ -4137,6 +4233,7 @@ export async function apply(ctx, config) {
               additionalProperties: false,
               properties: {
                 index: { type: 'integer', required: true },
+                path: { type: 'string' },
                 fileId: { type: 'string', required: true },
                 elementId: { type: 'string' },
                 frameId: { type: 'string' },
@@ -4166,16 +4263,37 @@ export async function apply(ctx, config) {
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: value.summary }],
+      render: (_args, value) => {
+        const lines = [value.summary]
+        if (value.applied && value.canvasPath) {
+          lines.push(`Canvas: ${value.canvasPath}`)
+          for (const p of value.placed) lines.push(`- ${p.elementId ?? p.fileId} (${p.model})${p.path ? ': ' + p.path : ''}`)
+        }
+        if (value.failed?.length) {
+          lines.push('Failed item indices (zero-based): ' + value.failed.map(f => f.index).join(', '))
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
     },
     async execute(args, exec) {
-      const res = await runGenerateOntoCanvas(args, exec?.agent?.session?.id)
+      let name = args.name
+      if (name == null) {
+        const scoped = [args.reference, args.mask].flat().some(ref =>
+          ref === 'selection' || ref?.selection || ref?.elementId || ref?.elementIds)
+        if (scoped || args.targetId || args.targetIds?.length) {
+          return { applied: false, summary: 'Specify the Canvas name for a selection or element ID, or provide an image path or attachmentId. Do not use Computer Use.', placed: [], failed: [] }
+        }
+        name = `image-${randomUUID().slice(0, 12)}`
+      }
+      const res = await runGenerateOntoCanvas({ ...args, name }, exec?.agent?.session?.id)
       return {
         applied: res.applied,
+        ...(res.applied && res.canvasPath ? { canvasName: res.canvasName, canvasPath: res.canvasPath } : {}),
         summary: res.summary,
         placed: (res.placed ?? []).map(p => ({
           index: p.index,
           fileId: p.fileId,
+          ...(p.path ? { path: p.path } : {}),
           ...(p.elementId ? { elementId: p.elementId } : {}),
           ...(p.frameId ? { frameId: p.frameId } : {}),
           ...(p.layerId ? { layerId: p.layerId } : {}),

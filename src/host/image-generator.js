@@ -13,13 +13,26 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clampConcurrency, normalizeOpenAiBaseUrl } from './image-settings.js'
+import { GIF_DEFAULTS, gifError, gifSize } from '../shared/gif.js'
 
 const DEFAULT_TIMEOUT_MS = 90_000
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
-/** Map an aspect ratio string to a standard OpenAI pixel dimension when explicit size is omitted. */
-function openAiSizeForRatio(aspectRatio) {
-  switch (String(aspectRatio ?? '').trim()) {
+// GPT Image 2 accepts custom sizes on a 16 px grid. Other compatible
+// backends may only accept the three standard sizes.
+function openAiSizeForRatio(aspectRatio, model) {
+  const ratio = String(aspectRatio ?? '').trim()
+  if (/^gpt-image-2(?:[.-]|$)/i.test(model)) {
+    switch (ratio) {
+      case '16:9': return '1536x864'
+      case '9:16': return '864x1536'
+      case '4:3': return '1344x1008'
+      case '3:4': return '1008x1344'
+      case '4:5': return '1024x1280'
+      case '5:4': return '1280x1024'
+    }
+  }
+  switch (ratio) {
     case '1:1': return '1024x1024'
     case '16:9':
     case '3:2':
@@ -190,13 +203,20 @@ function encodeRefDataUri(ref) {
 
 async function generateWithOpenAi({ backend, item, references, timeoutMs, signal }) {
   const base = normalizeOpenAiBaseUrl(backend.baseUrl)
-  const size = item.size ?? openAiSizeForRatio(item.aspectRatio)
+  const gif = item.outputFormat === 'gif'
+  const size = item.size ?? (gif ? gifSize(item.aspectRatio) : openAiSizeForRatio(item.aspectRatio, backend.model))
+  const animation = gif ? {
+    output_format: 'gif',
+    frame_count: item.frameCount ?? GIF_DEFAULTS.frameCount,
+    frame_duration_ms: item.frameDurationMs ?? GIF_DEFAULTS.frameDurationMs,
+  } : {}
   let res
 
   if (references.length === 0) {
     const body = {
       model: backend.model,
       prompt: item.prompt,
+      ...animation,
       ...(item.transparent === true ? { background: 'transparent' } : {}),
       ...(size ? { size } : {}),
       ...(item.quality ? { quality: item.quality } : {}),
@@ -213,6 +233,7 @@ async function generateWithOpenAi({ backend, item, references, timeoutMs, signal
     const form = new FormData()
     form.append('model', backend.model)
     form.append('prompt', item.prompt)
+    for (const [field, value] of Object.entries(animation)) form.append(field, String(value))
     if (item.transparent === true) form.append('background', 'transparent')
     if (size) form.append('size', size)
     if (item.quality) form.append('quality', item.quality)
@@ -232,7 +253,7 @@ async function generateWithOpenAi({ backend, item, references, timeoutMs, signal
     }, timeoutMs, signal)
   }
 
-  return decodeDataArrayImageResponse({
+  const result = await decodeDataArrayImageResponse({
     res,
     provider: 'openai',
     label: 'OpenAI-compatible',
@@ -240,6 +261,11 @@ async function generateWithOpenAi({ backend, item, references, timeoutMs, signal
     timeoutMs,
     signal,
   })
+  if (gif && result.ok && (result.mimeType !== 'image/gif' || result.bytes.length < 13 ||
+    !/^GIF8[79]a$/.test(result.bytes.toString('ascii', 0, 6)))) {
+    return { ok: false, status: 502, rateLimited: false, error: 'The backend did not return a GIF. Check GIF access for this model.' }
+  }
+  return result
 }
 
 /**
@@ -1117,6 +1143,10 @@ export async function upscaleImage({ backend, reference, imageSize = '4K', promp
  */
 export async function generateOneImage({ backend, item, references = [], timeoutMs = DEFAULT_TIMEOUT_MS, signal }) {
   try {
+    if (item.outputFormat === 'gif') {
+      const error = gifError(backend, item)
+      if (error) return { ok: false, status: 400, rateLimited: false, error }
+    }
     if (backend.provider === 'gemini') {
       return await generateWithGemini({ backend, item, references, timeoutMs, signal })
     }

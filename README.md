@@ -1,177 +1,79 @@
 # dsh-excalidraw-canvas
 
-[English](README.md) | [中文](README.zh.md)
+**English** · [中文](README.zh.md) · [npm](https://www.npmjs.com/package/dsh-excalidraw-canvas) · [Inspiration library](https://github.com/dake6767/dsh-image-gallery)
 
-Excalidraw in DeepSeek Harness, plus agent tools that read and edit the same
-canvas you drag by hand. Its home is the **Sketch canvas** entry in the left
-sidebar; a `.excalidraw` file — in the conversation, or in the right panel's
-Files tree — opens the same drawing in the right sidebar. When both are open on
-one document the second view is read-only until you press "Edit here".
+Work with your agent on one Excalidraw canvas in DeepSeek Harness (DSH), from system architecture to poster design.
 
-```
-you:  "draw a checkout architecture: web → auth → orders, orders → events → worker"
-agent: excalidraw_draw(...)  →  the panel opens and draws it
-you:  [pastes a mermaid flowchart]
-agent: excalidraw_mermaid(...)  →  parsed on the Host, then drawn
-you:  drag a box, retype a label                       → autosaved
-agent: excalidraw_read("checkout")  →  sees your manual edit
-agent: excalidraw_add_images([shot-1.png, shot-2.png])  →  a row, equal gaps
-agent: excalidraw_edit(rename "auth" to "Auth service")
-```
-
-## Reference gallery
-
-Open the gallery below the asset library to browse examples, bookmark cases or adapt a prompt in the image generation form. See the [source guide](docs/GALLERY.md) for custom indexes and Nano Banana 3 variants.
-
-The [DSH image gallery](https://github.com/dake6767/dsh-image-gallery) updates independently. The coffee poster, mountain train and tea sticker are available offline. Other images are fetched on demand and cached locally.
-
-Community content comes from [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) ([license](assets/gallery/LICENSE)). Check third-party permissions with the original authors.
-
-## My assets
-
-Open **Assets** below the built-in library in the upper right. Generated, edited and imported images are collected automatically. Use **Save to assets** on a selection to keep an editable diagram. Drop files onto the panel to add them without changing the drawing.
-
-Drag an asset to a canvas or the chat input, or use its quick actions. Chat attachments stay in the draft. In the standalone canvas, **Add to chat** returns to the current conversation. Open the canvas in the conversation sidebar to see both drop targets at once.
-
-The library keeps independent local copies under `$DSH_HOME/excalidraw-canvas/libraries`, separated by workspace path. This uses additional disk space. Removing the last canvas placement leaves the asset available. Deleting a library item leaves existing canvas copies intact.
-
-## Export images and frames
-
-Open **Export** to preview the selection or entire canvas. Save beside the document or download locally. Unedited images keep the original file by default. Image frames use the pixel density of the largest visible image. Choose canvas size or enter linked custom dimensions to resample. Multi-image and multi-frame selections default to a ZIP. The **Canvas file** tab exports the whole editable document.
-
-The Actions panel still offers one-click downloads. A frame with multiple layers downloads as one ZIP in front-to-back order, including hidden layers. Bound labels stay with their shapes. The toolbar defaults to a composite for one frame and lets you switch to a layer ZIP.
+| [Architecture and flowcharts](#architecture-and-flowcharts) | [Images and posters](#images-and-posters) |
+| :---: | :---: |
+| [<img src="docs/examples/checkout-en.excalidraw.png" width="440" alt="Store clients, order processing and fulfillment">](docs/examples/checkout-en.excalidraw.png) | [<img src="https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/images/nb3-running-depth.jpg" width="440" alt="Red running shoe overlapping the STRIDE headline">](https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/images/nb3-running-depth.jpg) |
+| **Checkout architecture** · Move nodes and edit connections | **Running shoe poster** · Remix a reference and edit text |
 
 ## Install
 
-Requires DeepSeek Harness **0.2.2-rc.5** (declared as `engines.dsh`) and Node
-`>=20` to build from source. Nothing is fetched at runtime: the browser bundle is
-prebuilt and React comes from the page's module table.
+In DSH, open **Plugins → Add plugin** and enter `dsh-excalidraw-canvas@latest`. If you have the DSH CLI installed, you can also run the following command.
 
 ```sh
 dsh plugin --profile web add dsh-excalidraw-canvas@latest
 ```
 
-`0.6.0` is on npm and installs without a build step; the prebuilt browser bundle
-ships inside the tarball. Installing straight from GitHub also works:
-
-```sh
-dsh plugin --profile web add github:dake6767/dsh-excalidraw-canvas
-```
-
-Substitute `--profile desktop` for the desktop app profile.
-
-Then restart DSH and **hard-refresh the browser** (Cmd/Ctrl+Shift+R): the client
-bundle id changed from the pre-rename build, so an open tab keeps the old one.
-
-From inside DSH, **Plugins → Add plugin** (the `plugin_manager` tool's
-`install_bundle`) accepts the same npm name or a path.
+For the desktop app, replace `web` with `desktop`. The npm package includes prebuilt bundles. Restart or reload if DSH prompts you to. Open **Sketch canvas** on the left, or click an `.excalidraw` file in the conversation or Files tree to draw alongside chat. If both views show the same file, choose **Edit here** to move editing to the other view.
 
 <details>
-<summary><strong>Other install routes</strong></summary>
+<summary>DSH and Node.js compatibility</summary>
 
-```sh
-# Local checkout, live-linked; edit sources, then `npm run build` and re-enable
-dsh plugin --profile web add /path/to/dsh-excalidraw-canvas
+The plugin declares `engines.dsh` as `>=0.2.2-rc.5 <0.3.0`. [DSH's version check](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/boot/app-boot/src/plugin-compatibility.ts) includes prereleases. The plugin itself requires Node.js 20 or later. When running DSH from npm, also meet the host's Node.js requirement.
 
-# A tarball built with `npm pack`
-dsh plugin --profile web add ./dsh-excalidraw-canvas-0.6.0.tgz
-
-# Straight from a repository
-dsh plugin --profile web add github:you/dsh-excalidraw-canvas
-```
-
-`dsh plugin` forwards its arguments to pnpm inside the profile directory, so
-`remove`, `update` and the rest work the same way:
-`dsh plugin --profile web remove dsh-excalidraw-canvas`.
-
-The bundle row lives in `cordis.patch.yml` (plugin id `excalidraw-canvas`); a
-profile's own `cordis.patch.yml` can override its config, for example
-`directory: plans` to keep canvases somewhere other than `excalidraw/`.
+| DSH version | Node.js required by DSH | Plugin compatibility |
+| --- | --- | --- |
+| `0.2.2-rc.5` | `>=24.9.0` | Build and development baseline |
+| `0.3.0-rc.1` | `^24.22.3` or `>=26.13.1` | Passes the version check. Tool registration and React 19 panel loading were tested in isolation. Full host testing is pending. |
+| Stable `0.3.0` and later | — | Outside the declared range |
 
 </details>
 
-## What is in here
+### Generate and edit images without a browser
 
-| Path | Role |
-|---|---|
-| `index.js` | Host half: canvas storage, operation queue, HTTP routes, six agent tools |
-| `mermaid.js` | The Mermaid reader `excalidraw_mermaid` parses with (no DOM, no dependencies) |
-| `src/client/` | Browser half: the panel, tab-type registration, scene building |
-| `lib/client.js` | Built browser bundle (`scripts/build.mjs`) |
-| `lib/host-runtime.js` | Vendored `defineTool` + config schema (`scripts/build-host.mjs`) |
-| `lib/host-diagram.js` | Pure-Node diagram engine bundle for background execution when no panel is open |
-| `src/host/` | Pure-Node Excalidraw v2 shim, embedded `.excalidraw.png`/`.excalidraw.svg` codec, guarded write, and headless Chrome exporter |
-| `src/shared/` | Shared element-level three-way scene merge (`scene-merge.js`) |
-| `test/` | Automated `node:test` unit & Host integration tests (`npm test`) |
-| `assets/fonts/` | Excalidraw's handwriting fonts, served by the Host |
-| `locale/`, `icon.svg`, `docs/DETAIL.md` | Plugin Manager metadata |
-| `skills/excalidraw-design/SKILL.md` | Visual design & diagramming guide, registered as the `/excalidraw-design` skill |
-
-## Build & Test
+DSH loads plugins per runtime profile. Install the plugin separately in `headless` for one-shot CLI tasks. For SDK or ACP clients, replace `headless` in the installation command with the profile in use (`sdk`, `sdk-minimal` or `acp`).
 
 ```sh
-npm install
-npm run build           # client bundle + host runtime + host diagram
-npm test                # node:test suite (3-way merge, .excalidraw.png/.svg codec & Host e2e, theme preference)
-npm run check           # run npm test + all 5 self-check scripts below
-npm run check:hooks     # React hook dependency order check
-npm run check:layout    # layout & geometry self-check (all 15 layouts + groups)
-npm run check:selection # selection expansion self-check
-npm run check:mermaid   # Mermaid parser self-check (8 diagram types)
-npm run check:headless  # background Host draw/edit/mermaid/export self-check
+dsh plugin --profile headless add dsh-excalidraw-canvas@latest
+dsh --profile headless "Use Nano Banana 3 to illustrate a seaside lighthouse and return the file path"
+dsh --profile headless "Turn photos/lighthouse.png into a night scene and keep the composition"
 ```
 
-Then install the directory from DSH: **Plugins → Add plugin**, or point
-`plugin_manager install_bundle` at this directory. The bundle row lives in
-`cordis.patch.yml`.
+Runtimes sharing a `DSH_HOME` can reuse saved canvas image settings. For a standalone host, set `EXCALIDRAW_IMAGE_PROVIDER`, `EXCALIDRAW_IMAGE_MODEL`, `EXCALIDRAW_IMAGE_BASE_URL` and `EXCALIDRAW_IMAGE_API_KEY` in its environment. Saved settings take precedence. The tool's `profile` argument selects a named image backend, such as your GPT Image configuration.
 
-## Configuration
+- **Generate** without specifying a canvas name. The plugin creates a background `.excalidraw` document and by default returns the original image path, canvas path and image element ID.
+- **Edit** a workspace image, a DSH attachment or a saved image by canvas name and element ID. Relative paths refer to the workspace on the DSH host.
+- **Live selection** requires an open panel. Rendering sketches and exporting whole canvases still require a browser. Generating and editing original images work without one.
 
-| Field | Default | Meaning |
-|---|---|---|
-| `directory` | `excalidraw` | Canvas folder inside the session's working directory |
-| `openOnDraw` | `true` | Open the panel when the agent draws |
-| `applyTimeoutMs` | `8000` | How long a tool call waits for the open panel to apply |
-| `exportTimeoutMs` | `20000` | How long an export waits for the browser to render |
+## Architecture and flowcharts
 
-## How the two halves talk (and background execution)
+Describe a system in DSH chat or paste Mermaid and ask the agent for editable nodes and connections. Drawing and exporting diagrams require no image backend.
 
-When the Excalidraw panel is actively open on the target canvas (detected from
-its 1s `/api/ops` heartbeat), the Host dispatches operations to the live editor
-so manual edits and the undo stack stay intact.
+### Draw a checkout architecture
 
-When the panel is **closed** (or in CLI / subagent / background mode), the Host
-does **not** stall or leave operations stuck in a queue:
-- `excalidraw_draw`, `excalidraw_mermaid`, `excalidraw_edit`, and
-  `excalidraw_add_images` run directly on the Host in pure Node.js (~10ms via
-  `lib/host-diagram.js`) and write the valid `.excalidraw` v2 document
-  atomically to disk, while still signalling the sidebar to open it if a
-  browser is attached.
-- `excalidraw_export` automatically falls back to local headless
-  Chrome/Chromium (reusing the bundled `lib/client.js` and offline fonts;
-  override the binary path with `EXCALIDRAW_CHROME_PATH`).
+> Create a canvas named checkout with three columns. Put Web, iOS and Android on the left. In the middle, connect Order API to Hold stock and then Save order. On the right, connect Queue to Pack order and then Notify buyer. Connect the three groups from left to right.
 
-Canvas files can be ordinary `.excalidraw` JSON documents **or** self-contained editable images (`.excalidraw.png` / `.excalidraw.svg` with the scene embedded in Excalidraw's native PNG `tEXt` chunk / SVG `<metadata>`): they render directly in Markdown/READMEs and open back up for editing in excalidraw.com, VS Code, Obsidian, or this plugin. Concurrent edits between you and the agent auto-merge at the element level (only falling back to a conflict banner if unmergeable), and the canvas theme can be toggled independently (`system` / `light` / `dark`, shortcut `Shift+Alt+D`) without affecting exported images.
+You can also [open the diagram above](docs/examples/checkout-en.excalidraw.png), download the original PNG and open its embedded Excalidraw scene in the plugin. Rename “Pack order” to “Store pickup” and ask the agent to add a pickup code step before notifying the buyer.
 
-## Authoring conventions
+### Convert Mermaid to a flowchart
 
-A diagram has to argue, not label boxes: cover the text and the structure should
-still carry the idea. `skills/excalidraw-design/SKILL.md` holds the method — the
-isomorphism and teaching tests, when to reach for evidence instead of
-placeholders, container discipline with typography doing the hierarchy, a
-shape-meaning table, lines used as structure, and the mandatory
-draw → export → `read_image` → fix loop. The Host registers it as a runtime
-skill, so any agent drawing here gets it.
+Send the following code to the agent and ask for an Excalidraw flowchart. Drag the decision node or double-click a branch label to edit it.
 
-`excalidraw_draw` defaults to the authentic Excalidraw **hand-drawn style**
-(`style: "handdrawn"` or omitted): sketch lines (`roughness: 1`), soft rounded
-cards, warm pastel fills with harmonious coloured borders, centered `title` and
-optional `subtitle`, and the bundled **Excalifont + Xiaolai** handwriting
-typeface (so both Latin and CJK look hand-lettered). Pass `style: "clean"` when
-you want crisp straight lines and sans-serif text. Nodes take `fontSize`, so a
-hero label can be 30 and an annotation 14 without adding boxes.
+```mermaid
+flowchart LR
+  A[Submit order] --> B{In stock?}
+  B -->|Yes| C[Hold stock]
+  C --> D[Create order]
+  B -->|No| E[Request restock]
+```
 
-`layout` chooses from **15 built-in strategies**:
+<details>
+<summary>See 15 layouts, grouping examples and eight Mermaid inputs</summary>
+
+`excalidraw_draw` defaults to sketch lines, rounded cards and the bundled Excalifont and Xiaolai handwriting fonts. Use `style: "clean"` for straight lines and sans-serif labels. Set `fontSize` per node or add a diagram-wide `title` and `subtitle`.
 
 | `layout` | Use it for | Highlights |
 |---|---|---|
@@ -195,40 +97,27 @@ pushed apart before the diagram is drawn.
 
 The design method is adapted from the community skill
 [coleam00/excalidraw-diagram-skill](https://github.com/coleam00/excalidraw-diagram-skill)
-(re-expressed for these tools; that repository carries no license), and the
-layout ideas for the roadmap come from
+(no license listed at the time of adaptation). Roadmap layout ideas come from
 [axtonliu/axton-obsidian-visual-skills](https://github.com/axtonliu/axton-obsidian-visual-skills) (MIT).
 
-## Groups (layers, columns, nested zones & sidebars)
+#### Groups (layers, columns, nested zones & sidebars)
 
-`excalidraw_draw` takes `groups` for structured architecture and explainer
-diagrams:
-- **Vertical architecture layers (`direction: "TB"`, default)** or **side-by-side
-  columns (`direction: "LR"`)**: pastel rounded containers with centered
-  headings, equalised widths (`TB`) or heights (`LR`), and generous arrow gaps.
-- **2-level nested sub-zones (`parent`)**: place dashed sub-zones inside a
-  parent band (e.g. public/private/data subnets inside a VPC).
-- **Full-height sidebars (`side: "left" | "right"`)**: span a cross-cutting
-  column (e.g. Observability / Security / IAM) beside the main stack.
-- **Harmonious child cards**: chips inside a group without an explicit `color`
-  inherit a clean near-white surface with their container's matching coloured
-  border; arrows can target `<groupId>` or `group:<groupId>`.
+Use `groups` for architecture diagrams. Stack layers vertically with `direction: "TB"` or arrange columns with `"LR"`. Set `parent` to nest a group or `side` to span multiple layers with a sidebar. An edge can target a group ID or `group:<groupId>`.
 
 ```json
-groups: [
-  { "id": "vpc", "label": "生产环境 VPC", "color": "tintGray" },
-  { "id": "priv", "label": "私有子网", "color": "tintGreen", "parent": "vpc", "children": ["api", "worker"] },
-  { "id": "obs", "label": "可观测 & 安全", "color": "tintTeal", "side": "right", "children": ["prom", "elk"] }
-]
+{ "groups": [
+  { "id": "vpc", "label": "Production VPC", "color": "tintGray" },
+  { "id": "priv", "label": "Private subnet", "color": "tintGreen", "parent": "vpc", "children": ["api", "worker"] },
+  { "id": "obs", "label": "Observability and security", "color": "tintTeal", "side": "right", "children": ["prom", "elk"] }
+] }
 ```
 
-## Mermaid input
+#### Mermaid input
 
-`excalidraw_mermaid` converts pasted Mermaid diagrams directly into hand-drawn
-Excalidraw scenes on the Host, supporting **8 major Mermaid diagram types**:
+The host reads these eight Mermaid inputs.
 
 - `flowchart` / `graph` — shapes (`[]`, `()`, `(())`, `{}`, `[(db)]`), links (`-->`, `---`, `-.->`), and `|edge labels|`
-- `sequenceDiagram` — `participant`/`actor`, `->>>`/`-->>`/`->`, `Note over/left of/right of`, `rect`/`loop`/`alt`/`opt` phases
+- `sequenceDiagram` — `participant`/`actor`, `->>`/`-->>`/`->`, `Note over/left of/right of`, `rect`/`loop`/`alt`/`opt` phases
 - `erDiagram` — entity attribute blocks (`type name PK/FK/UK`) and crow's foot links (`||--o{`, `||--|{`, `}|..|{`, etc.)
 - `stateDiagram` / `stateDiagram-v2` — `[*]` start/end circles, state aliases, `: description` actions, transitions
 - `classDiagram` — `class` blocks, `<<stereotype>>`, attributes/methods, `<|--`/`<|..`/`*--`/`o--`/`-->`/`..>`
@@ -237,43 +126,141 @@ Excalidraw scenes on the Host, supporting **8 major Mermaid diagram types**:
 - `gantt` — `title`, `section`, `YYYY-MM-DD`, `Xd`/`Xw` durations, `after <id>`, `:done`/`:active`/`:crit`/`:milestone`
 
 Unsupported types (such as `pie` or `journey`) are refused by name with a clear
-error. No heavy Mermaid renderer is bundled (~3.4 MiB saved).
+error. The flowchart reader skips `subgraph` and `classDef`.
 
-## AI images, Layered SVG, Hard Mask Inpainting & Upscale
+</details>
 
-The panel's AI entry point runs through a pluggable **Image Backend** (Gemini Nano Banana 3, an OpenAI-compatible
-endpoint, or a local CLI), exposed as `excalidraw_generate_image` (and driven from both Canvas UI controls and `/excalidraw-design` natural language):
+## Images and posters
 
-Open **AI image** at the bottom of the canvas. Enter a prompt and choose an output type, model, aspect ratio and, where supported, resolution. **Generate** or Cmd/Ctrl + Enter places the result on the canvas without sending a chat message. Esc collapses the panel and keeps the draft until you leave the canvas.
+### Start with the running shoe poster
 
-Select images on the canvas and choose **AI image** → **Add selected images**, drag images from your assets or the gallery, or paste images into the panel. **Use** in the gallery fills in a prompt. Check **Include example image** to add the example as a reference.
+Open **Inspiration library** in the upper right and search for `STRIDE`. Choose **Use** to load the prompt. Try changing the headline to `SPRINT`. Check **Include example image** to use the poster as a visual reference. The preview is a flat image. To edit its lettering directly, split it into layers first.
 
-Select an image and choose **Split Layers**.
+### Set up image generation
 
-- **Edit text** runs the layering model and places a copy beside the original. Double-click a text layer or select its Frame and edit a field in the Layers panel. Local edits require no model calls. **Check base** previews the artwork without text layers, leaving the saved scene alone.
-- **Split assets** prepares a chat draft for review. Expand **More options** to refine overlapping text in chat or define individual layers.
+1. In plugin settings, configure **AI Image Backend** with Gemini, an OpenAI-compatible service, Volcengine Ark or a local command. You can choose separate defaults for generation and layer work. Layered SVG, masked edits, decomposition, segmentation and upscaling require a Gemini profile with the corresponding capability.
+2. Open **AI image** at the bottom of the canvas. Enter a prompt and choose **Image**, **Editable text** or **Custom layers**. Select a model, aspect ratio and supported resolution. Paste a reference, drag one from Assets or select images on the canvas and click **Add selected images**.
+3. Click **Generate** or press `Cmd/Ctrl + Enter`. The result lands on the canvas. You can pan while the job runs. Press `Esc` to collapse the panel and keep the draft until you leave the canvas.
 
-The inspector shows the family and weight requested by the SVG when available. The editor prefers a supported name, otherwise it approximates the style. You can change the font for one layer. The requested family may be inferred and weight may differ.
+Generation and edits send prompts and any references to the selected backend and may incur charges. Generating on the canvas leaves chat untouched. Enter credentials in settings. Profiles are stored in `$DSH_HOME/excalidraw-canvas/image-settings.json`.
 
-Check prices, units, substituted fonts and obscured text against the original. Outlined or baked-in text cannot be edited directly. Downloading the original SVG skips subsequent canvas edits. Save the canvas file to keep editing.
+**GPT Image** uses the OpenAI-compatible backend and defaults to `gpt-image-2.6-flare`. We tested text-to-image generation, transparent backgrounds and edits with one or more references through [12AI](https://doc.12ai.org/docs/api/gpt-image). To use 12AI, set the base URL to `https://cdn.12ai.org/v1` and enter your 12AI key. Tests for the direct OpenAI endpoint used mocked responses only.
 
-- **Layered SVG with editable text (`mode: "svg_layering"`):** calls Gemini Nano Banana 3 `SVG_LAYERING` ([Google](https://aistudio.google.com/docs/image-generation#svg-layering) uses `v1beta/interactions`, relays try `:generateContent` first) and parses the returned SVG in pure Node.js into a single hybrid **Layer Frame** — embedded `<image>` plates go to `.excalidraw-assets/`, adjacent non-text vector shapes are coalesced in z-order into transparent `<svg>` slices preserving `<defs>`, and each recognized `<text>`/`<tspan>` field becomes a native double-click-editable Excalidraw text element. The untouched raw `.svg` stays downloadable in one click from the Frame Layers panel header (for Figma/Illustrator). Optional on-demand segmented CJK web poster fonts (`Public CDN` / `Local` / `Custom CSS`) are configurable in official DSH Plugin Settings.
-- **Hard Mask Inpainting (`mode: "inpaint"`):** draw brush strokes (`freedraw`) or shapes directly over any Canvas image, select them together (or select their Frame), and the Selection Capsule automatically switches to **Mask Inpaint** — closed/near-closed brush loops fill their interior automatically, rasterize into a pixel-locked binary PNG mask, and edit strictly inside the mask via `base_image` + `mask`.
-- **2K / 4K Image Upscale (`mode: "upscale"`):** upsamples any selected Canvas image to `2K` or `4K` while keeping the original asset untouched in `.excalidraw-assets/`.
-- **Native Transparent RGBA (`transparent: true`):** sends official `imageConfig.background = "transparent"` on Gemini Nano Banana 3 for reliable transparent foreground layers.
-- **Layer Decomposition (`mode: "decompose"`) & Object Segmentation (`mode: "segment"`):** Gemini Nano Banana 3 returns 3–6 *registered* full-canvas layers from one request (`decompose`), or extracts individual foreground objects at their exact original position, scale, lighting, and edge detail (`segment`, the reliable choice for real photographs — measured on a cafe photo, `decompose` rotated and enlarged the table ~1.45×, while `segment` stacked back pixel-for-pixel). Faithful recipe: opaque plate first, then one `segment` call per foreground object. Keep default size for Canvas placement (2K layers are ~9 MB each) and reserve 2K/4K for `exportDir`.
+**Animated GIF** is available in **AI image** with a GIF-enabled GPT Image 2.6 Flare or Sunburst profile. Choose **Animated GIF**, describe the motion and loop, and optionally add a still image as a reference. Adjust the frame count and delay to see the loop duration. The default is 9 frames at 200 ms each. GIF generation does not support transparent backgrounds.
 
-## Limits
+The canvas shows the first frame by default. Hover to preview or click the GIF badge to keep playing. Click again to stop. Each canvas plays one GIF at a time. With reduced motion enabled, click the badge to play. Download a single unmodified GIF as the original file to keep the animation. Exporting the canvas to PNG produces a still image.
 
-- Background `excalidraw_export` (when no browser panel is open) uses a local
-  Chrome/Chromium/Edge binary if installed (or `EXCALIDRAW_CHROME_PATH`); all
-  scene write/read/edit/Mermaid/image tools run in pure Node.js with no browser
-  required.
-- Diagram exports and `excalidraw_export` use 2x by default.
-  Pass `scale: 1–4` for a different multiplier. A 1x PNG is one pixel per scene
-  unit, which is why a hand drawing can look soft.
-- Mermaid support is a lightweight Host reader covering the 8 diagram types
-  above (not full Mermaid styling such as `classDef`, flowchart `subgraph`
-  containers, `pie`, or `journey`).
-- Conflicts are reported, not merged.
-- The package ships Excalidraw's fonts (~16 MB, 209 Xiaolai shards for CJK handwriting): a 14.8 MB tarball buys offline rendering with no network call at draw time.
+### Edit an existing image
+
+| Goal | Canvas action |
+| --- | --- |
+| Change a price | Select a poster and choose **Split Layers → Edit text**. The model creates an editable copy beside the original. Double-click text or edit a field in **Layers** without another model call. **Check base** reveals leftover lettering. |
+| Separate artwork | **Split Layers → Split assets** prepares a chat draft. Review and send the instructions. Drag to reorder layers, or hide and lock them in the frame inspector. |
+| Recolor one area | Draw a loop or shape over the area. Select the image and the mark together, choose **Mask Inpaint** and describe the change. Inspect edges and surrounding details afterward. |
+| Enlarge a picture | Choose **Upscale** and select 2K or 4K. The model may redraw details. Keep a copy for comparison. |
+
+Only text recognized as text layers can be edited directly. Check wording, occlusion and placement. You can change approximate font matches in the inspector. A transparent background can still leave glass opaque. Try the [ticket with editable SVG text](https://github.com/dake6767/dsh-image-gallery/blob/main/vol-2.md#nb3-ticket). The original SVG download preserves the model output. Use **Canvas file** to keep your subsequent edits.
+
+### Remodel a station in stages
+
+Open **Inspiration library** in the upper right, click **Refresh inspiration library** and search for `第二辑`. Open the flower shop example and choose **View source** for the prompts and source images.
+
+| 1. Empty station | 2. Add a workbench | 3. Add flowers |
+| --- | --- | --- |
+| ![Empty station](https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/images/nb3-station.jpg) | ![Workbench under the clock](https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/images/nb3-station-counter.jpg) | ![Flowers by the column](https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/images/nb3-station-florist.jpg) |
+
+Each edit in [this Nano Banana 3 example](https://github.com/dake6767/dsh-image-gallery/blob/main/vol-2.md#nb3-station-florist) uses the previous result as its only reference. To try the final step, drag the second image into **AI image** and use the third prompt. Compare the clock, window frames and floor tiles across all three views.
+
+<details>
+<summary>Inspiration library sources, offline examples and custom indexes</summary>
+
+Bookmark examples, copy prompts or drag images to the canvas or a chat draft. Model labels leave your backend settings unchanged.
+
+The [DSH inspiration library](https://github.com/dake6767/dsh-image-gallery) updates independently. The first visit each day checks for updates. The coffee poster, mountain train and tea sticker ship offline. Other images download on demand and stay cached locally. Community examples come from [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) ([license](assets/gallery/LICENSE)). Check third-party permissions with the original creators. Teams can add [custom indexes](docs/GALLERY.md).
+
+</details>
+
+## Working on the canvas
+
+### Edit and collaborate
+
+Edits save automatically. Use **Send selection to the conversation** to attach a selection to a draft for review. Pan with the minimap or fit the whole drawing in the viewport. Press `Shift+Alt+D` to toggle the canvas theme without changing exported colors.
+
+### Reuse assets
+
+**Assets** collects generated, edited and imported images automatically. Select a drawing and choose **Save to assets** to reuse editable elements. You can also drop files directly into the library. Download an asset, drag it onto a canvas or add it to a chat draft. Open the canvas in the conversation sidebar to see both drop targets together.
+
+The library stores independent copies under `$DSH_HOME/excalidraw-canvas/libraries`, separated by workspace path. This uses extra disk space. Removing an image from the canvas leaves the library copy available. Deleting a library item leaves existing canvas placements intact.
+
+### Export and backup
+
+Open **Export** to preview a selection or the whole canvas. Download the result or save it next to the document.
+
+| Content | Default behavior |
+| --- | --- |
+| Single unmodified image | Keeps the original file and resolution, even after resizing on the canvas. Image-only exports have no extra padding. |
+| Flowchart or architecture diagram | 2× with 24 canvas units of padding. |
+| Single frame | Crops the composite to the frame. The largest visible image by canvas area sets the pixel density. You can switch to **Layer ZIP**. |
+| Multiple images or frames | Exports individual files in a ZIP. The **Actions** shortcut for a multilayer frame numbers layers from front to back and includes hidden layers. |
+| Editable document | **Export → Canvas file** downloads the entire scene as a self-contained `.excalidraw`, `.excalidraw.png` or `.excalidraw.svg`. |
+
+**Back up the hidden `.excalidraw-assets/` directory alongside your drawings.** By default, the plugin stores pictures and layered source files there. Copying the workspace's `.excalidraw` file alone can leave images behind. Use **Canvas file** for sharing.
+
+In **Canvas Storage & Optimization**, you can switch to single-file inline storage or keep external originals and display lighter WebP copies. Handwriting fonts ship with the plugin. Poster fonts load from a CDN on demand by default. Choose **Local fonts only** to disable that request.
+
+## Developer reference
+
+Invoke [`/excalidraw-design`](skills/excalidraw-design/SKILL.md) directly in DSH chat. Try `/excalidraw-design Use GPT Image 2.6 to make a looping GIF of the selected submarine`. Without an open panel, supply a workspace image path or attach the source image.
+
+<details>
+<summary>Eight agent tools and background execution</summary>
+
+| Tool | Purpose |
+| --- | --- |
+| `excalidraw_read` | Discover canvases, recent panels and configured image models. Supply a canvas name to inspect elements and connections |
+| `excalidraw_draw` | Draw a diagram from nodes, edges and groups |
+| `excalidraw_mermaid` | Convert eight Mermaid diagram types into editable elements |
+| `excalidraw_edit` | Add, delete, rename, move, recolor or reroute elements |
+| `excalidraw_add_images` | Place workspace files or attachments in rows, grids or layers |
+| `excalidraw_view_selection` | Capture a selection snapshot. Supply element or frame IDs when the panel is closed. |
+| `excalidraw_generate_image` | Generate, edit, layer, segment or upscale images |
+| `excalidraw_export` | Export the entire canvas as PNG or SVG, optionally embedding the editable scene |
+
+With the panel open, agent edits go through the live editor. With it closed, the host can read and write the document directly. Background exports and selection rendering need local Chrome, Chromium or Edge. Set `EXCALIDRAW_CHROME_PATH` to choose the executable. Concurrent edits use an element-level three-way merge. The panel prompts you when it cannot resolve a conflict.
+
+`excalidraw_generate_image` uses `single` for generation and redraws by default. Use `svg_layering` for editable text, `decompose` for 3–6 full-canvas layers, or `segment` to extract individual subjects. Choose `inpaint` for masked edits and `upscale` for enlargement. Request a transparent background with `transparent: true` on supported models.
+
+</details>
+
+<details>
+<summary>Configuration, builds and tests</summary>
+
+The default canvas directory is `excalidraw/` in the workspace. Override settings for the `excalidraw-canvas` plugin in your profile's `cordis.patch.yml`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `directory` | `excalidraw` | Canvas directory relative to the workspace |
+| `openOnDraw` | `true` | Open the canvas after the agent draws |
+| `applyTimeoutMs` | `20000` | Milliseconds to wait for the panel to apply an operation |
+| `exportTimeoutMs` | `20000` | Milliseconds to wait for the panel to export |
+| `imageConcurrency` | `3` | Maximum concurrent batch image requests, from 1 to 6 |
+
+For development, run these commands from the repository root. Rebuild `lib/client.js` after changing the client. The full checks need Chrome or Chromium.
+
+```sh
+npm ci
+npm run build
+npm run check
+npm pack --dry-run
+```
+
+Choose one of these installation sources for development. To uninstall, run `dsh plugin --profile web remove dsh-excalidraw-canvas`.
+
+```sh
+dsh plugin --profile web add /path/to/dsh-excalidraw-canvas
+dsh plugin --profile web add github:dake6767/dsh-excalidraw-canvas
+```
+
+</details>
+
+[Plugin details](docs/DETAIL.md) · [Inspiration library index guide](docs/GALLERY.md) · [MIT license](LICENSE)

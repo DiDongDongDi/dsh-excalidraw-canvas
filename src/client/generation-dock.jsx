@@ -5,6 +5,7 @@ import { computeBackendSelectorState } from './backend-selector.js'
 import { modelKey, NANO, nearestRatio, ratios } from './gallery-models.js'
 import { generationJob, newDraft, referencePayload, resolutionOptions } from './generation-draft.js'
 import { GearIcon, ImageIcon, PlusIcon, SparklesIcon } from './icons.jsx'
+import { gifSize, supportsGif } from '../shared/gif.js'
 
 function selectedImages(api, id) {
   if (!api) return []
@@ -18,7 +19,7 @@ function modelName(model) {
   return modelKey(model) === NANO ? 'Nano Banana 3' : model
 }
 
-const modes = { single: 'ai.modeSingle', svg: 'ai.modeSvg', transparent: 'ai.transparent', layers: 'ai.modeLayers' }
+const modes = { single: 'ai.modeSingle', gif: 'ai.modeGif', svg: 'ai.modeSvg', transparent: 'ai.transparent', layers: 'ai.modeLayers' }
 const accept = 'image/png,image/jpeg,image/webp'
 
 export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, draftRef, open, setOpen,
@@ -33,7 +34,8 @@ export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, d
   const launcher = useRef(null)
   const alternate = useRef(null)
   const { mode, prompt, ratio, refs, preset, attach, profile, includePreview, size } = draft
-  const single = mode === 'single' || mode === 'transparent'
+  const gif = mode === 'gif'
+  const single = mode === 'single' || mode === 'transparent' || gif
   const selector = computeBackendSelectorState({
     config, mode: single ? 'single' : mode, selectedProfile: profile,
     transparent: mode === 'transparent' || mode === 'layers',
@@ -41,7 +43,8 @@ export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, d
     autoFormatter: label => t('ai.profileAuto').replace('{label}', label),
   })
   const sizes = resolutionOptions(selector, mode)
-  const disabled = !prompt.trim() || reading || readOnly || config?.configured === false
+  const incompatible = gif && !supportsGif(selector.effectiveProvider, selector.effectiveModel)
+  const disabled = !prompt.trim() || reading || readOnly || config?.configured === false || incompatible
   const model = modelName(selector.effectiveModel) || selector.effectiveLabel
 
   function patch(values) {
@@ -225,7 +228,22 @@ export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, d
       </div>
       <textarea ref={promptBox} value={prompt} onChange={e => patch({ prompt:e.target.value })}
         aria-label={t('ai.promptPlaceholder')}
-        placeholder={t(mode === 'layers' ? 'ai.layersPlaceholder' : mode === 'svg' ? 'ai.svgPlaceholder' : 'ai.promptPlaceholder')}/>
+        placeholder={t(gif ? 'ai.gifPrompt' : mode === 'layers' ? 'ai.layersPlaceholder' : mode === 'svg' ? 'ai.svgPlaceholder' : 'ai.promptPlaceholder')}/>
+      {gif && <div className="dxc-gif-options">
+        <label>{t('ai.frames')}
+          <select value={draft.frameCount} onChange={e => patch({frameCount:Number(e.target.value)})}>
+            {Array.from({length:15}, (_, i) => <option key={i}>{i+2}</option>)}
+          </select>
+        </label>
+        <label>{t('ai.delay')}
+          <select value={draft.frameDurationMs} onChange={e => patch({frameDurationMs:Number(e.target.value)})}>
+            {[20,40,60,80,100,120,160,200,250,300,400,500,750,1000,1500,2000].map(ms =>
+              <option key={ms} value={ms}>{ms} ms</option>)}
+          </select>
+        </label>
+        <small>{gifSize(ratio)?.replace('x',' × ')} · {draft.frameCount * draft.frameDurationMs / 1000} s</small>
+      </div>}
+      {incompatible && config?.configured && <small role="alert">{t('ai.gifModel')}</small>}
       {mode === 'svg' && <label><input type="checkbox" checked={includePreview}
         onChange={e => patch({ includePreview:e.target.checked })}/>{t('ai.includePreview')}</label>}
       {selector.warnArkTransparent && <small>{t('ai.arkTransparentHint')}</small>}

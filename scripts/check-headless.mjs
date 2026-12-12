@@ -15,7 +15,6 @@ import { blankPng } from '../src/host/excalidraw-image.js'
 const workspace = await mkdtemp(join(tmpdir(), 'dsh-excalidraw-headless-'))
 try {
   const tools = new Map()
-  const routes = []
   const ctx = {
     get(name) {
       if (name === 'workingDirectory') return { defaultDirectory: workspace, get: () => workspace }
@@ -27,12 +26,6 @@ try {
       register(tool) {
         tools.set(tool.name, tool)
         return () => tools.delete(tool.name)
-      },
-    },
-    webServer: {
-      register(route) {
-        routes.push(route)
-        return () => {}
       },
     },
   }

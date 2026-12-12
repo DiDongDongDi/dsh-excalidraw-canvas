@@ -12,17 +12,7 @@ import { computeSelectionToolbarState, selectionPopoverPosition } from './select
 import { computeBackendSelectorState, PROVIDER_SHORT } from './backend-selector.js'
 import { onThemePreferenceStored, readThemePreference, storeThemePreference } from './theme-preference.js'
 import { emitPosterFontSettingsChange } from './poster-fonts.js'
-
-const DEFAULT_URLS = {
-  openai: 'https://api.openai.com/v1',
-  ark: 'https://ark.cn-beijing.volces.com/api/v3',
-  gemini: 'https://generativelanguage.googleapis.com/v1beta',
-}
-const DEFAULT_MODELS = {
-  openai: 'gpt-image-1',
-  ark: 'doubao-seedream-4-5-251128',
-  gemini: 'gemini-2.5-flash-image',
-}
+import { DEFAULT_BASE_URLS as DEFAULT_URLS, DEFAULT_MODELS } from '../shared/image-defaults.js'
 
 /** Shared Image Backend form (`openai`, `ark`, `gemini`, `command`) used by both DSH Plugin Settings and the fallback modal. */
 export function ImageSettingsForm(props) {

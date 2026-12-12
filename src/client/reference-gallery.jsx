@@ -49,7 +49,7 @@ function Picture({ item, label, large, drag }) {
 export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, target, visitCase, draftRef, generate, open, setOpen,
   canvasRef, apiRef, send, readOnly }) {
   const label = (zh, en) => lang.startsWith('zh') ? zh : en
-  const title = label('参考画廊', 'Reference gallery')
+  const title = t('ai.gallery')
   const [filters, setFilters] = useState(() => ({ ...view }))
   const [items, setItems] = useState([])
   const [stars, setStars] = useState(new Map())
@@ -249,8 +249,9 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
 
   return <div className={'dal' + (dark ? ' dal-dark' : '')}>
     <style>{GALLERY_CSS}</style>
-    <button ref={launch} className="dal-launch dg-launch" hidden={libraryOpen} aria-expanded={open}
-      onClick={() => { closeLibrary(); setOpen(true) }}><ImageIcon/>{title}</button>
+    <button type="button" ref={launch} className="dal-launch dg-launch" hidden={libraryOpen}
+      aria-label={title} title={title} aria-expanded={open}
+      onClick={() => { closeLibrary(); setOpen(true) }}><ImageIcon/><span>{title}</span></button>
     {open && <div className="dg-shade" style={dragging ? { opacity:0, pointerEvents:'none' } : undefined}
       onClick={e => { if (!e.target.closest('.dg-quick')) setMenu(null); if (e.target === e.currentTarget) close() }}
       onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') pending ? confirm(null) : menu ? setMenu(null) : current ? inspect(null) : close() }}>
@@ -262,8 +263,8 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
             <button key={key} aria-pressed={filters.tab === key} onClick={() => change({ tab:key })}>{name}</button>)}</div>}
           <span className="dg-gap"/>
           {!current && <>
-            <button aria-label={label('刷新画廊','Refresh gallery')} disabled={syncing}
-              title={label('刷新画廊','Refresh gallery')} onClick={() => refresh(false)}><ReloadIcon/></button>
+            <button aria-label={t('gallery.refresh')} disabled={syncing}
+              title={t('gallery.refresh')} onClick={() => refresh(false)}><ReloadIcon/></button>
             <button onClick={() => canvasApi.gallery({ action:'clear' })
               .then(() => notify(label('图片缓存已清理','Image cache cleared'))).catch(e => notify(e.message))}>
               {label('清理图片缓存','Clear image cache')}</button>

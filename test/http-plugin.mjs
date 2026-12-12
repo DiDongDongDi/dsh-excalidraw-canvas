@@ -10,7 +10,7 @@ export function bootHttpPlugin(workspace, services = {}) {
       return services[name]
     },
     effect(fn) { return fn?.() },
-    inject() {},
+    inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
     tools: { register() { return () => {} } },
     webServer: {
       register(entry) {

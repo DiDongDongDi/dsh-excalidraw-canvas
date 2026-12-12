@@ -270,6 +270,19 @@ export const PANEL_CSS = `
 .dxc-canvas > .excalidraw {
   height: 100%;
 }
+.dxc-gif-player {
+  position:absolute; inset:0; z-index:var(--zIndex-canvas,1); pointer-events:none; overflow:hidden;
+}
+.dxc-gif-player > div { position:absolute; top:0; left:0; overflow:hidden }
+.dxc-gif-player img { position:absolute; display:block; max-width:none; max-height:none }
+.excalidraw button.dxc-gif-toggle {
+  position:absolute; left:0; top:0; z-index:var(--zIndex-canvasButtons,3);
+  display:flex; align-items:center; gap:5px; padding:4px 8px; border-radius:12px;
+  border:1px solid #ffffff40; color:white; background:#191a24da; font:600 11px/14px system-ui;
+}
+.dxc-gif-toggle::before { content:''; border:4px solid transparent; border-left:6px solid; border-right:none }
+.dxc-gif-toggle[aria-pressed=true]::before { width:7px; height:7px; border:none; background:currentColor }
+.excalidraw button.dxc-gif-toggle:is(:hover,:focus-visible,[aria-pressed=true]) { background:#5850bf }
 /* Fullscreen is the canvas element itself, so the browser paints its own black
    backdrop; give it the panel background instead of a transparent hole. */
 .dxc-root:fullscreen {

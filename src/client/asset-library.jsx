@@ -225,8 +225,9 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   }
   return <div className={'dal' + (dark ? ' dal-dark' : '')}>
     <style>{LIBRARY_CSS}</style>
-    <button type="button" className="dal-launch" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
-      <LayersIcon />{tr('button')}
+    <button type="button" className="dal-launch" aria-label={tr('button')} title={tr('button')}
+      aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
+      <LayersIcon /><span>{tr('button')}</span>
     </button>
     {open && <section style={dragging ? { opacity:0, pointerEvents:'none' } : undefined} onClick={e => {
       if (!e.target.closest('[aria-expanded]')) setMenu(null)

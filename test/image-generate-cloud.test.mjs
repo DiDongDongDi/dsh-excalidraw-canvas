@@ -16,7 +16,7 @@ async function bootPlugin(workspace) {
       return undefined
     },
     effect(fn) { return fn?.() },
-    inject() {},
+    inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
     tools: {
       register(tool) {
         tools.set(tool.name, tool)
@@ -266,4 +266,40 @@ test('OpenAI-compatible backend supports Phalanx gateway paths, multipart edits,
     await rm(dshHome, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
   }
+})
+
+test('GIF dock payload survives the host, incremental image placement and original file reload', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-gif-'))
+  t.after(() => rm(workspace, { recursive:true, force:true }))
+  const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7'
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ data:[{ b64_json:gif }] }))
+  await withEnv({
+    DSH_HOME:join(workspace, 'home'), EXCALIDRAW_IMAGE_PROVIDER:'openai',
+    EXCALIDRAW_IMAGE_BASE_URL:'https://mock.invalid/v1', EXCALIDRAW_IMAGE_MODEL:'gpt-image-2.6-flare',
+    EXCALIDRAW_IMAGE_API_KEY:'offline',
+  }, async () => {
+    const { routes } = await bootPlugin(workspace)
+    const api = '/plugins/dsh-excalidraw-canvas/api'
+    const body = { name:'motion', outputFormat:'gif', prompt:'wave', frameCount:12, frameDurationMs:120 }
+    const send = fields => callRoute(routes, api + '/generate', { method:'POST', body:{ ...body, ...fields } })
+    assert.equal((await send({ transparent:true })).status,400)
+    assert.equal((await send({ frameCount:18 })).status,400)
+    assert.equal(fetch.mock.callCount(),0)
+    const first = await send({ exportDir:'proof' })
+    assert.equal(first.body.applied,true,first.body.summary)
+    const request = JSON.parse(fetch.mock.calls[0].arguments[1].body)
+    assert.equal(request.output_format,'gif')
+    assert.equal(request.frame_count,12)
+    assert.equal(request.frame_duration_ms,120)
+    const original = await readFile(join(workspace,'proof','layers','L1.gif'))
+    assert.equal(original.toString('base64'),gif)
+    const edit = await send({ reference:{ dataBase64:Buffer.from(blankPng()).toString('base64'), mimeType:'image/png' } })
+    assert.equal(edit.body.applied,true,edit.body.summary)
+    assert.equal(fetch.mock.calls[1].arguments[1].body.get('output_format'),'gif')
+    const loaded = await callRoute(routes, api + '/scene',{ query:'name=motion&hydrate=1&preferOriginal=1' })
+    const { elements, files } = loaded.body.scene
+    assert.equal(elements.length,2)
+    assert.ok(elements[0].index < elements[1].index)
+    for (const element of elements) assert.equal(files[element.fileId].dataURL,'data:image/gif;base64,' + gif)
+  })
 })

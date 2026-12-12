@@ -1,71 +1,122 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { apply } from '../index.js'
+import { blankPng } from '../src/host/excalidraw-image.js'
+import { saveImageConfig } from '../src/host/image-settings.js'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const SKILL = readFileSync(join(ROOT, 'skills', 'excalidraw-design', 'SKILL.md'), 'utf8')
-const INDEX = readFileSync(join(ROOT, 'index.js'), 'utf8')
-
-/** Join the plain string-literal concatenation inside a `skillMeta` field. */
-const metaField = (field) => {
-  const start = INDEX.indexOf(`const skillMeta = {`)
-  assert.ok(start > 0, 'skillMeta must exist in index.js')
-  const block = INDEX.slice(start, INDEX.indexOf('invocation:', start))
-  const lineStart = block.indexOf(`${field}:`)
-  assert.ok(lineStart > 0, `skillMeta.${field} must exist`)
-  // The field may be a multi-line string concatenation, so end at the next key.
-  const nextKey = block.slice(lineStart).search(/\n {6}[a-zA-Z]+:/)
-  const lineEnd = nextKey === -1 ? block.length : lineStart + nextKey
-  const line = block.slice(lineStart, lineEnd)
-  const fragments = [...line.matchAll(/'((?:[^'\\]|\\.)*)'/g)].map(match => match[1])
-  assert.ok(fragments.length > 0, `skillMeta.${field} must be a string literal`)
-  return fragments.join('')
+async function loadDesign(workspace) {
+  let provider
+  const tools = new Map()
+  await apply({
+    get(key) { if (key === 'workingDirectory') return { defaultDirectory: workspace } },
+    effect(fn) { return fn() },
+    inject(keys, mount) {
+      if (keys.includes('skills')) mount({ skills: { registerProvider(factory) { provider = factory() } } })
+    },
+    tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+  }, { directory: 'excalidraw', openOnDraw: false })
+  const [candidate] = await provider.list()
+  const skill = await provider.get(candidate)
+  return { skill, tools }
 }
 
-const frontmatterField = (field) => {
-  const frontmatter = SKILL.split(/^---$/m)[1] ?? ''
-  const line = frontmatter.split('\n').find(entry => entry.startsWith(`${field}:`))
-  assert.ok(line, `SKILL.md frontmatter must declare ${field}`)
-  return line.slice(field.length + 1).trim()
-}
-
-// The catalog metadata is built in index.js, but the skill body lives in SKILL.md.
-// If the two drift, the skill either stops triggering or describes an interface it
-// no longer has, so keep them byte-identical.
-test('the registered description matches the skill frontmatter', () => {
-  assert.equal(metaField('description'), frontmatterField('description'))
-})
-
-test('the registered whenToUse matches the skill frontmatter', () => {
-  assert.equal(metaField('whenToUse'), frontmatterField('whenToUse'))
-})
-
-test('the skill names every generation mode so none is guessed', () => {
-  for (const mode of ['`single`', '`svg_layering`', '`inpaint`', '`upscale`', '`decompose`', '`segment`']) {
-    assert.ok(SKILL.includes(mode), `SKILL.md must document ${mode}`)
+test('the published catalog, entrypoint and optional guides agree with the registered tools', async () => {
+  const { skill, tools } = await loadDesign()
+  const raw = await readFile(skill.path, 'utf8')
+  const [, header, body] = raw.split(/^---\r?$/m)
+  for (const key of ['name', 'description', 'whenToUse']) {
+    assert.ok(skill[key])
+    assert.ok(header.split(/\r?\n/).includes(key + ': ' + skill[key]))
   }
-  // The decision table is the part that prevents picking decompose for a photo.
-  assert.match(SKILL, /\| `mode` \| What the model does \| Use it when \| Failure if misused \|/)
+  assert.equal(skill.content, body.trim())
+  const references = new Map()
+  for (const [, path] of skill.content.matchAll(/\]\((references\/[\w-]+\.md)\)/g)) {
+    references.set(path, await readFile(join(skill.resourceBase.path, path), 'utf8'))
+  }
+  const layers = references.get('references/layers.md')
+  const diagrams = references.get('references/diagrams.md')
+  assert.ok(layers && diagrams)
+  for (const name of tools.keys()) assert.ok(skill.content.includes(name), name)
+  for (const mode of tools.get('excalidraw_generate_image').parameters.properties.mode.enum) {
+    assert.ok(skill.content.includes('`' + mode + '`'), mode)
+  }
+  for (const layout of tools.get('excalidraw_draw').parameters.properties.layout.enum) {
+    assert.ok(diagrams.includes(layout), layout)
+  }
+  // Preserve the observed geometry and payload failures in the detailed guide.
+  assert.match(layers, /1\.45x|1\.45×/)
+  assert.match(layers, /rotated/)
+  assert.match(layers, /36 MB/)
+  assert.match(layers, /exportDir/)
+  const samples = [...layers.matchAll(/```jsonc\n([\s\S]+?)\n +```/g)].map(m => JSON.parse(m[1]))
+  const [cutouts, poster] = samples
+  assert.ok(layers.indexOf('Plate first') >= 0 && layers.indexOf('Plate first') < layers.indexOf('"mode": "segment"'))
+  assert.equal(cutouts.mode, 'segment')
+  assert.ok(cutouts.items.length > 1 && cutouts.items.every(item => item.description))
+  assert.equal(poster.layout, 'layered_frame')
+  assert.ok(poster.texts.every(text => poster.images[0].z < text.z && text.z < poster.images[1].z))
 })
 
-test('the skill keeps the verified order: plate first, then segmentation', () => {
-  const plate = SKILL.indexOf('Plate first, one call')
-  const segment = SKILL.indexOf('Then one `segment` call per foreground object')
-  assert.ok(plate > 0 && segment > plate, 'the recipe must state the plate before the cutouts')
-  assert.match(SKILL, /original canvas position, scale, lighting, and edge detail/)
-})
+test('run the skill examples against tool-only DSH with named Banana and GIF profiles', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-design-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = join(workspace, 'home')
+  t.after(async () => {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(workspace, { recursive: true, force: true })
+  })
+  const { skill, tools } = await loadDesign(workspace)
+  const read = tools.get('excalidraw_read')
+  const generate = tools.get('excalidraw_generate_image')
+  const [night, loop] = [...skill.content.matchAll(/```json\n([\s\S]+?)\n```/g)].map(m => JSON.parse(m[1]))
+  await saveImageConfig({ provider: 'gemini', profileName: 'studio', model: 'gemini-nano-banana-3',
+    baseUrl: 'https://studio.invalid/v1beta', apiKey: 'private-studio', activate: true })
+  await saveImageConfig({ provider: 'openai', profileName: 'motion', model: 'gpt-image-2.6-flare',
+    baseUrl: 'https://motion.invalid/v1', apiKey: 'private-motion' })
+  const listed = await read.execute({}, {})
+  assert.doesNotMatch(JSON.stringify(listed), /private-studio|private-motion|studio\.invalid|motion\.invalid/)
+  const profiles = new Map(listed.imageProfiles.map(p => [p.name, p]))
+  assert.equal(profiles.get(night.profile).gifModel, false)
+  assert.equal(profiles.get(loop.profile).gifModel, true)
+  assert.match(read.output.render({}, listed)[0].text, /motion.*GIF/)
 
-test('the skill records the observed failure so it is not repeated silently', () => {
-  assert.match(SKILL, /1\.45x|1\.45×/)
-  assert.match(SKILL, /rotated/)
-  // The verification section has to name the draw-order check first, because that
-  // is the wrong first guess everyone makes.
-  assert.match(SKILL, /almost never a draw-order bug/)
-})
-
-test('the skill warns about the placement payload ceiling', () => {
-  assert.match(SKILL, /36 MB/)
-  assert.match(SKILL, /exportDir/)
+  const png = Buffer.from(blankPng())
+  const data = png.toString('base64')
+  await mkdir(join(workspace, 'photos'))
+  await writeFile(join(workspace, 'photos/lighthouse.png'), png)
+  await mkdir(join(workspace, 'excalidraw'), { recursive: true })
+  await writeFile(join(workspace, 'excalidraw/ocean.excalidraw'), JSON.stringify({
+    type: 'excalidraw', version: 2, appState: {},
+    elements: [{ id: 'sub-7', type: 'image', fileId: 'src', x: 0, y: 0, width: 100, height: 100 }],
+    files: { src: { id: 'src', mimeType: 'image/png', dataURL: 'data:image/png;base64,' + data } },
+  }))
+  const requests = []
+  const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7'
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push(new Request(url, options))
+    if (requests.length === 1) return Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data } }] } }] })
+    return Response.json({ data: [{ b64_json: gif }] })
+  })
+  const still = await generate.execute(night, {})
+  assert.ok(still.applied, still.summary)
+  assert.equal(requests[0].url, 'https://studio.invalid/v1beta/models/gemini-nano-banana-3:generateContent')
+  const parts = (await requests[0].json()).contents[0].parts
+  assert.equal(parts.find(part => part.inlineData).inlineData.data, data)
+  for (const overrides of [{ reference: 'selection' }, { profile: 'studio' }, { profile: 'missing' }]) {
+    const result = await generate.execute({ ...loop, ...overrides }, {})
+    assert.equal(result.applied, false)
+    assert.equal(requests.length, 1)
+  }
+  const animation = await generate.execute(loop, {})
+  assert.ok(animation.applied, animation.summary)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].url, 'https://motion.invalid/v1/images/edits')
+  const form = await requests[1].formData()
+  assert.equal(form.get('output_format'), 'gif')
+  assert.deepEqual(Buffer.from(await form.get('image').arrayBuffer()), png)
+  assert.deepEqual(await readFile(join(workspace, animation.placed[0].path)), Buffer.from(gif, 'base64'))
 })

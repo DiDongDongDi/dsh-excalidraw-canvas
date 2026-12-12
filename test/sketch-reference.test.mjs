@@ -16,7 +16,7 @@ async function bootPlugin(workspace) {
       return undefined
     },
     effect(fn) { return fn?.() },
-    inject() {},
+    inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
     tools: {
       register(tool) {
         tools.set(tool.name, tool)

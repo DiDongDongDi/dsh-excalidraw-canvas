@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { access, chmod, constants, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DEFAULT_BASE_URLS, DEFAULT_MODELS } from '../shared/image-defaults.js'
 
 /** Supported Image Backend provider kinds. */
 export const IMAGE_PROVIDERS = ['openai', 'ark', 'gemini', 'command']
@@ -27,19 +28,7 @@ export const BACKEND_ROLES = ['generate', 'layering']
 /** Canonical profile key representing the top-level / platform-managed backend. */
 export const DEFAULT_PROFILE_KEY = 'default'
 
-/** Default API base URLs when a provider is chosen without an explicit baseUrl. */
-export const DEFAULT_BASE_URLS = {
-  openai: 'https://api.openai.com/v1',
-  ark: 'https://ark.cn-beijing.volces.com/api/v3',
-  gemini: 'https://generativelanguage.googleapis.com/v1beta',
-}
-
-/** Default model names when a provider is chosen without an explicit model. */
-export const DEFAULT_MODELS = {
-  openai: 'gpt-image-1',
-  ark: 'doubao-seedream-4-5-251128',
-  gemini: 'gemini-2.5-flash-image',
-}
+export { DEFAULT_BASE_URLS, DEFAULT_MODELS }
 
 const DEFAULT_CONCURRENCY = 3
 const MIN_CONCURRENCY = 1

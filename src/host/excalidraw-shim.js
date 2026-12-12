@@ -9,24 +9,13 @@
  * @module dsh-excalidraw-canvas/host/excalidraw-shim
  */
 import { randomInt } from 'node:crypto'
+import { indexKey } from '../shared/scene-order.js'
 
 const LINE_HEIGHT = 1.25
-const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
 /** Random positive 31-bit integer for Excalidraw `seed` / `versionNonce`. */
 function nonce() {
   return randomInt(1, 2147483647)
-}
-
-/** Lexicographically ordered fractional index key (`a0000`, `a0001`, ...). */
-function indexKey(n) {
-  let value = Math.max(0, n)
-  let out = ''
-  for (let i = 0; i < 4; i += 1) {
-    out = BASE62[value % 62] + out
-    value = Math.floor(value / 62)
-  }
-  return `a${out}`
 }
 
 /**

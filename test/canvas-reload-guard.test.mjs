@@ -158,7 +158,7 @@ test('panel-originated /api/generate does not enqueue openRequests and Agent req
         return undefined
       },
       effect(fn) { return fn?.() },
-      inject() {},
+      inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
       tools: {
         register(tool) {
           tools.set(tool.name, tool)

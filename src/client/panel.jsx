@@ -31,6 +31,8 @@ import {
   ThemeAutoIcon,
 } from './icons.jsx'
 import { GenerationDock } from './generation-dock.jsx'
+import { mountGifPlayback } from './gif-playback.js'
+import { repairSceneOrder } from '../shared/scene-order.js'
 import { ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { AssetLibrary } from './asset-library.jsx'
 import { ReferenceGallery } from './reference-gallery.jsx'
@@ -456,6 +458,7 @@ function renderPanel(props) {
 
   const apiRef = useRef(null)
   const generationSyncRef = useRef(null)
+  const gifPlayback = useRef(null)
   const minimapSyncRef = useRef(null)
   const canvasBoxRef = useRef(null)
   const revRef = useRef('0:0')
@@ -522,6 +525,19 @@ function renderPanel(props) {
   const [galleryOpen, setGalleryOpen] = useState(false)
   const [dockOpen, setDockOpen] = useState(false)
   useEffect(() => { setDockOpen(false) }, [canvas, sessionId])
+
+  // Mobile panels share the space above the footer. Keep the draft mounted when switching.
+  function setMobilePanel(panel, open) {
+    if (open && canvasBoxRef.current?.querySelector('.excalidraw--mobile .App-bottom-bar')) {
+      const api = apiRef.current
+      if (api?.getAppState().openMenu) api.updateScene({ appState: { openMenu: null } })
+      if (panel === 'assets') setDockOpen(false)
+      else setLibraryOpen(false)
+    }
+    if (panel === 'assets') setLibraryOpen(open)
+    else setDockOpen(open)
+  }
+
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
   const [localJobs, setLocalJobs] = useState([])
   const [hostJobs, setHostJobs] = useState([])
@@ -621,7 +637,7 @@ function renderPanel(props) {
         ? payload.scene
         : { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements: [], files: {} }
       const hydratedLoaded = await hydrateSceneAssetUrls(rawLoaded)
-      const normalizedEls = normalizeFrameChildrenOrder(hydratedLoaded.elements ?? [])
+      const normalizedEls = repairSceneOrder(normalizeFrameChildrenOrder(hydratedLoaded.elements ?? []))
       const loaded = normalizedEls === hydratedLoaded.elements
         ? hydratedLoaded
         : { ...hydratedLoaded, elements: normalizedEls }
@@ -1309,7 +1325,7 @@ function renderPanel(props) {
         scene: { elements, files },
       })
       setSelectionSaved(count => count + 1)
-      setLibraryOpen(true)
+      setMobilePanel('assets', true)
       flash(t('library.saved'))
     } catch (err) {
       setFailure(err.message)
@@ -1920,7 +1936,8 @@ function renderPanel(props) {
     apiRef.current = instance
   }, [])
 
-  const onChange = useCallback((elements, appState) => {
+  const onChange = useCallback((elements, appState, files) => {
+    gifPlayback.current?.sync(elements, appState, files)
     const stamp = sceneStamp(elements, appState?.viewBackgroundColor)
     generationSyncRef.current?.(elements, appState)
     minimapSyncRef.current?.(elements, appState, stamp)
@@ -2067,6 +2084,18 @@ function renderPanel(props) {
   })()
 
   const showCanvas = phase === 'ready' && scene !== null
+  useEffect(() => {
+    const root = canvasBoxRef.current
+    if (!showCanvas || !root) return
+    const playback = mountGifPlayback(root, key => tRef.current(key))
+    gifPlayback.current = playback
+    const api = apiRef.current
+    if (api) playback.sync(api.getSceneElements(), api.getAppState(), api.getFiles())
+    return () => {
+      gifPlayback.current = null
+      playback.dispose()
+    }
+  }, [showCanvas, currentKey, lang])
   function openImageSettings() {
     setDockOpen(false)
     if (props.onOpenPluginSettings?.() !== true) setAiSettingsOpen(true)
@@ -2076,7 +2105,7 @@ function renderPanel(props) {
     <>
     <AssetLibrary
       key={sessionId ?? 'root'} selectionSaved={selectionSaved} t={t} session={sessionId} dark={theme} apiRef={apiRef} canvasRef={canvasBoxRef}
-      readOnly={!showCanvas || claim !== 'free'} status={status} open={libraryOpen} setOpen={setLibraryOpen}
+      readOnly={!showCanvas || claim !== 'free'} status={status} open={libraryOpen} setOpen={open => setMobilePanel('assets', open)}
       source={target?.path ?? options.find(entry => entry.name === currentLabel)?.path}
       paths={options.map(entry => entry.path)} send={sendAssets} visitCase={visitCase}
       jump={path => { void flush().then(ok => { if (ok) setTarget({ path }) }) }}
@@ -2313,7 +2342,7 @@ function renderPanel(props) {
           {assetLibrary}
           <GenerationDock key={`generate-${sessionId}-${currentKey}`} t={t} dark={theme} apiRef={apiRef}
             target={target} sessionId={sessionId} readOnly={claim !== 'free'} draftRef={draftRef}
-            open={dockOpen} setOpen={setDockOpen} onSubmitJob={launchGenerationJob}
+            open={dockOpen} setOpen={open => setMobilePanel('generate', open)} onSubmitJob={launchGenerationJob}
             onGallery={() => { setLibraryOpen(false); setGalleryOpen(true) }}
             onOpenSettings={openImageSettings}
           />

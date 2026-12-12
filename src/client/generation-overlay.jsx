@@ -25,6 +25,7 @@ function modeBadgeText(job, t) {
   const prefix = job.source === 'agent' ? 'Agent · ' : ''
   let base
   if (job.mode === 'svg_layering') base = t('job.modeSvg')
+  else if (job.mode === 'gif') base = t('ai.modeGif')
   else if (job.mode === 'inpaint') base = t('job.modeInpaint')
   else if (job.mode === 'upscale') base = `${t('job.modeUpscale')}${job.imageSize ? ` ${job.imageSize}` : ''}`
   else if (job.mode === 'decompose') base = t('job.modeDecompose')

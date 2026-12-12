@@ -1,4 +1,5 @@
 import { modelKey, NANO } from './gallery-models.js'
+import { GIF_DEFAULTS } from '../shared/gif.js'
 
 /** Parse one-per-line custom layer prompts into structured `items`. */
 function parseLayerLines(text, aspectRatio) {
@@ -23,11 +24,12 @@ export function newDraft() {
   return {
     prompt: '', mode: 'single', refs: [], ratio: '1:1', profile: '', size: '',
     preset: null, attach: false, includePreview: false,
+    ...GIF_DEFAULTS,
   }
 }
 
 export function resolutionOptions(selector, mode) {
-  if (selector.effectiveProvider !== 'gemini') return []
+  if (mode === 'gif' || selector.effectiveProvider !== 'gemini') return []
   const model = modelKey(selector.effectiveModel)
   if (model !== NANO && !/^gemini-3(\.\d+)?-(flash|pro)-image/.test(model)) return []
   return mode === 'svg' ? ['1K', '2K'] : ['1K', '2K', '4K']
@@ -61,11 +63,14 @@ export function generationJob(draft, selector, target, session) {
     Object.assign(payload, { mode: 'svg_layering', prompt, includePreview })
   } else {
     Object.assign(payload, { prompt, transparent: mode === 'transparent', placement: 'row' })
+    if (mode === 'gif') Object.assign(payload, {
+      outputFormat: 'gif', frameCount: draft.frameCount, frameDurationMs: draft.frameDurationMs,
+    })
     if (preset) payload.galleryCase = preset.record
   }
   return {
     target, payload, prompt, targetIds, imageSize, editPreset: draft,
-    mode: payload.mode || (mode === 'layers' ? 'layers' : 'single'),
+    mode: mode === 'gif' ? 'gif' : payload.mode || (mode === 'layers' ? 'layers' : 'single'),
     profile: selector.effectiveProfile, profileLabel: selector.effectiveLabel,
     aspectRatio: ratio, layerCount: payload.items?.length || 1,
     anchor: targetIds.length ? 'beside' : 'below',

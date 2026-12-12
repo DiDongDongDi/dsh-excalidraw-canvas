@@ -1,72 +1,34 @@
 # Excalidraw canvas
 
-An Excalidraw editor docked in the DeepSeek Harness right sidebar. The agent and
-the person edit the same `.excalidraw` document: the agent draws through tools,
-you drag shapes and retype labels by hand, and each side sees the other's work.
+You and your agent edit the same Excalidraw drawing in DeepSeek Harness.
+When the same file is open in two views, use **Edit here** to switch the active editor.
 
 ## What it adds
 
-- **A canvas tab in the right sidebar.** Open it from the panel's add control
-  (the guide card "Excalidraw 画布"), let the agent open it by drawing, or click
-  any `.excalidraw` file: a file link in the conversation and a row in the Files
-  tree both open this panel at that document, anywhere in the workspace, instead
-  of a text preview.
-
-  Two registrations make that click land here, because a profile may run either
-  sidebar. The tab type claims the resource address with
-  `patterns: ['dsh-resource://file/**/*.excalidraw', '*.excalidraw']` — the glob
-  is matched against the whole address (or the URI path), never a bare basename,
-  which is why a plain `*.excalidraw` claims nothing. With
-  `dsh-better-sidebar` installed the click is decided by its own file-viewer
-  registry instead, so the plugin also registers an `excalidraw` viewer; its
-  native-claim probe then hands the address to this panel whenever the tab type
-  outranks that sidebar's editor, and the viewer takes over when it does not.
-- **Selection → conversation.** The toolbar's send button renders whatever is
-  selected (a group counts as all its members, and a connector whose two ends
-  are both selected travels with them) to a 2× PNG and hands it to the
-  conversation composer as an ordinary pending attachment, so it can be sent
-  with a message. DSH's attachment layer listens for drops on `document`, so the
-  picture arrives through the same path as a drag; when the composer cannot be
-  reached the PNG is copied to the clipboard instead.
-
-  A selection made **only of images** is sent as the original bytes rather than
-  re-rendered: a dropped picture keeps its own `files[fileId].dataURL`, so it
-  travels at its native resolution and format (png/jpeg/webp/gif — the types DSH
-  accepts). Anything else is rasterized at 3×, or 4× on a Shift-click.
-- **Five agent tools.** `excalidraw_read` lists canvases and reads a scene as
-  nodes and arrows, `excalidraw_draw` draws a diagram from a node/arrow
-  description, and `excalidraw_edit` renames, moves, recolors, deletes, and adds
-  to an existing canvas. `excalidraw_add_images` embeds png/jpeg/webp/gif files - by workspace
-  path or as a conversation attachment - scaling them to one shared height and keeping an
-  equal gap, so a set of screenshots reads as one row or grid.
-- **One document, one editor.** Both entry points - the agent opening a canvas and
-  a file link or the Files tree - open the tab by its `dsh-resource://file/...`
-  address, and a tab is keyed by that address. Two different keys for one file
-  would mount two editors and each would save it, so the agent's open request
-  carries the address and the file viewer hands a stale tab over to the canvas
-  tab instead of loading a second copy.
-- **Fullscreen from the toolbar.** The 全屏 button asks the right column to take
-  over the window - the same pane fullscreen the sidebar's own chrome offers,
-  through `sidebarRight.commandTarget()` + `toggleFullscreen`, with
-  `layout.openRightbar(true, fullscreen)` as the fallback. Nothing here fakes it
-  with a fixed-position overlay, so the native shortcuts and the exit path keep
-  working. The toolbar's fit glyph points *in* and this one points *out*, because
-  the old corner brackets read as "maximize".
-- **A navigator thumbnail.** The pane is narrow, so a wide canvas is easy to get
-  lost in. The bottom-right thumbnail draws blocks and polylines only - never the
-  real strokes - and rebuilds only when the scene's change stamp moves, so
-  following the viewport costs one rectangle. Click or drag inside it to centre
-  the editor; the move is applied with `CaptureUpdateAction.NEVER`, so it never
-  enters the undo stack. (Borrowed from the Obsidian plugin
-  `changxi4848/excalidraw-canvas-optimizer`.)
-- **Cheap change detection.** `onChange` fires once per pointer move, and the
-  panel used to serialise the whole scene there to decide whether a save was
-  due. It now mixes each element's `version`/`versionNonce` into one number
-  (constant work per element, no allocation) and only builds the exact
-  fingerprint when a save actually happens.
-- **Exports are scaled.** `excalidraw_export` writes a PNG or SVG beside the
-  document, at 2x by default (1x to 4x through `scale`): Excalidraw draws one
-  pixel per scene unit unless it is told otherwise, so a 1x export looks soft.
+- **Two ways to open a drawing.** The left sidebar opens a standalone canvas.
+  File links in chat and the Files tree open the document in the right sidebar.
+  The plugin registers a file viewer for `dsh-better-sidebar` as well.
+- **Selection → conversation.** Add a selection to the conversation as a
+  pending attachment. Review it before sending. You can also drag an image
+  from **Assets** or the **Inspiration library** into the conversation.
+- **Eight agent tools.** Inspect a document or selection with `excalidraw_read`
+  and `excalidraw_view_selection`. Build diagrams with `excalidraw_draw`,
+  `excalidraw_mermaid` and `excalidraw_edit`. Insert files with
+  `excalidraw_add_images`, create artwork with `excalidraw_generate_image`
+  and save the whole scene as an image with `excalidraw_export`.
+- **Image design.** Configure an image backend in plugin settings. Open
+  **AI image** to generate directly on the canvas or **Split Layers** to
+  edit text or extract artwork. The inspiration library offers example prompts and
+  references. Assets keeps reusable workspace copies.
+- **Design exports.** The toolbar preserves unmodified single images by
+  default. Download a frame as a composite or choose a layer ZIP, which
+  includes hidden layers.
+- **Canvas controls.** Fit the drawing, toggle fullscreen, or drag the viewport
+  in the minimap. Minimap navigation leaves the undo history intact.
+  The navigator draws on the approach in the Obsidian plugin
+  `changxi4848/excalidraw-canvas-optimizer`.
+- **Agent exports.** `excalidraw_export` writes a PNG or SVG beside the
+  document. PNG output defaults to 2× and accepts a `scale` from 1 to 4.
 - **Automatic layout.** The agent describes nodes and arrows; the browser sizes
   boxes from their labels (CJK-aware) and places them in ranked rows or columns,
   then lets Excalidraw bind and route the arrows.
@@ -81,9 +43,9 @@ you drag shapes and retype labels by hand, and each side sees the other's work.
   node whose label states the action ("提示：格式错误 / 返回重试") — the shipped
   skill says so, and the tool description repeats the short version.
 - **A shipped skill.** The Host half registers `excalidraw-design` as a bundled
-  skill, so the authoring conventions (no retry loops, diamonds as questions,
-  branch labels, draw → export → inspect) reach every agent that has the skill
-  registry, without depending on `skill-filesystem` or a skills directory.
+  skill. Its entrypoint covers image profiles, reference selection and
+  delivery. The package includes separate guides for layered posters and
+  diagrams that agents can load on demand from the skill resource directory.
 - **Two-way editing.** Manual edits autosave about half a second after you stop.
   An agent operation is applied to the live editor and saved the same way.
 
@@ -165,28 +127,37 @@ excalidraw/
   checkout-architecture.png            only after excalidraw_export
 ```
 
-The `.excalidraw` file is the only source of truth. It opens in excalidraw.com,
-the VS Code extension, or Obsidian. Exports are plain PNG/SVG.
+By default, pictures and layered source files live in a sibling
+`.excalidraw-assets/` directory. Keep that folder with the drawing when backing
+up your workspace. For sharing, **Export → Canvas file** downloads an editable,
+self-contained `.excalidraw`, `.excalidraw.png` or `.excalidraw.svg` file.
 
 ## How the two sides talk (and background execution)
 
 When the browser panel is actively polling `/api/ops` for the target canvas,
 the Host dispatches operations to the live Excalidraw editor so manual work and
 undo history stay intact. When no panel is open on that canvas (or if the panel
-closes mid-flight), the Host executes `draw`, `mermaid`, `edit`, and
-`add_images` immediately in pure Node.js (`lib/host-diagram.js`) and writes the
+closes mid-flight), the Host executes `draw`, `mermaid`, `edit`,
+`add_images`, and `generate_image` immediately in pure Node.js (`lib/host-diagram.js`) and writes the
 valid `.excalidraw` v2 file atomically to disk. For `excalidraw_export`, the
 Host falls back to local headless Chrome/Chromium reusing `lib/client.js` and
 the bundled offline fonts.
 
+The plugin requires only the DSH `tools` service. HTTP routes and the design
+skill attach when `webServer` and `skills` are available, respectively.
+For a tool-only caller, omit `name` on `excalidraw_generate_image` to create a
+unique document. On success, retain `canvasName`, `canvasPath` and each
+`placed[].elementId`. Background writes with external assets also return
+`placed[].path` for the original file. Paths are local to the serving workspace.
+For an edit, pass the saved `name` and `reference: {elementId}`, or supply a
+workspace file or an attachment directly. Live selections require a panel.
+
 ## Limits
 
-- Headless `excalidraw_export` (when the panel is closed) requires a local
-  Chrome/Chromium/Edge binary (or `EXCALIDRAW_CHROME_PATH`); all scene
-  read/draw/mermaid/edit/image operations run in pure Node.js without a browser.
-- Mermaid text pasted into Excalidraw's insert dialog is not supported: Mermaid,
-  Cytoscape, and KaTeX are left out of the bundle, which saves about 3.4 MiB.
-- Scene conflicts are reported, not merged. When another program rewrites the
-  file, the panel offers "load the disk version" or "keep my canvas".
-- Only straight layered layouts are computed. Ask the agent to move nodes when a
-  diagram needs a hand-placed arrangement.
+- Background exports and selection snapshots need Chrome, Chromium or Edge.
+  Set `EXCALIDRAW_CHROME_PATH` to select the executable. With the panel closed,
+  supply explicit element or frame IDs for a snapshot.
+- Paste Mermaid in the conversation and ask the agent to convert it. The
+  built-in insert dialog has no Mermaid renderer.
+- The editor attempts a three-way merge for concurrent changes. If it cannot
+  resolve a conflict, the panel offers to reload or keep the current canvas.

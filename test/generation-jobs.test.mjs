@@ -190,7 +190,7 @@ test('Host /api/ops reports in-flight Agent pendingJobs with planned rect and cl
   await apply({
     get: name => (name === 'workingDirectory' ? { defaultDirectory: workspace, get: () => workspace } : undefined),
     effect: fn => fn?.(),
-    inject() {},
+    inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     webServer: { register: route => { routes.set(route.path, route); return () => {} } },
   }, { directory: 'excalidraw', openOnDraw: false, applyTimeoutMs: 4000, exportTimeoutMs: 10000 })

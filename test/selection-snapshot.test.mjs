@@ -31,7 +31,7 @@ async function bootPlugin(workspace, { withAttachments = true } = {}) {
       return undefined
     },
     effect(fn) { return fn?.() },
-    inject() {},
+    inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
     tools: {
       register(tool) {
         tools.set(tool.name, tool)
@@ -81,9 +81,14 @@ test('excalidraw_view_selection fetches Selection Snapshot on demand from an act
 
     await draw.execute({ name: 'sketch', nodes: [{ id: 'hero', label: 'Stick figure' }] }, {})
 
+    const list = () => tools.get('excalidraw_read').execute({}, {})
+    assert.equal((await list()).canvases[0].panelActive, false)
     // Mark panel active by polling /api/ops once.
     await callRoute(routes, '/plugins/dsh-excalidraw-canvas/api/ops', { query: 'name=sketch' })
 
+    const seen = await list()
+    assert.equal(seen.canvases[0].panelActive, true)
+    assert.match(seen.summary, /sketch.*panel/i)
     // Trigger view_selection while a simulated panel polls and acknowledges with PNG + metadata.
     const pending = viewSelection.execute({ name: 'sketch', scale: 2 }, {})
     await new Promise(resolve => setTimeout(resolve, 40))

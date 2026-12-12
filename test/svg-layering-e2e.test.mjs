@@ -52,7 +52,7 @@ async function bootHarness(workspace) {
   await apply({
     get: name => (name === 'workingDirectory' ? { defaultDirectory: workspace, get: () => workspace } : undefined),
     effect: fn => fn?.(),
-    inject() {},
+    inject(keys, mount) { if (keys.includes('webServer')) mount(this) },
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     webServer: { register: route => { routes.set(route.path, route.handler); return () => {} } },
   }, { directory: 'excalidraw', openOnDraw: false, applyTimeoutMs: 4000, exportTimeoutMs: 10000 })
@@ -108,6 +108,9 @@ test('excalidraw_generate_image mode="svg_layering" builds editable hybrid Layer
   }, {})
 
   assert.equal(res.applied, true, res.summary)
+  assert.equal(res.canvasPath, 'excalidraw/promo-poster.excalidraw')
+  assert.equal(await readFile(join(workspace, res.placed[0].path), 'utf8'), SAMPLE_SVG)
+  assert.ok(gen.output.render({}, res)[0].text.includes(res.placed[0].path))
   assert.equal(stub.requests.length, 1)
   assert.equal(stub.requests[0].body.generationConfig.imageConfig.task, 'SVG_LAYERING')
   assert.equal(stub.requests[0].body.generationConfig.imageConfig.aspectRatio, '4:5')

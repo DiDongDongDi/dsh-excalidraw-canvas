@@ -1,6 +1,6 @@
 {
   "name": "dsh-excalidraw-canvas",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Excalidraw canvas in the DSH right sidebar, with agent tools that read and edit the same scene.",
   "license": "MIT",
   "author": {
@@ -53,6 +53,8 @@
     "locale/*.json",
     "docs/DETAIL.md",
     "docs/GALLERY.md",
+    "docs/examples/checkout-en.excalidraw.png",
+    "docs/examples/checkout-zh.excalidraw.png",
     "icon.svg",
     "README.md",
     "README.zh.md",
