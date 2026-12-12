@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 
 export const upstream = 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/'
+const officialIndex = 'https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/gallery.json'
 const assets = fileURLToPath(new URL('../../assets/gallery/', import.meta.url))
 const key = /^[a-zA-Z0-9_-]+$/
 const remote = path => /^https?:\/\//i.test(path)
@@ -14,7 +15,7 @@ const link = v => remote(text(v)) ? text(v) : undefined
 export function sourceList(folder, config, warnings, unavailable) {
   const sources = [
     { id:'community', title:'awesome-gpt-image-2', index:upstream + 'cases.json', bundled:resolve(assets, 'cases.json'), public:true },
-    { id:'official', title:'DSH', index:resolve(assets, 'official.json'), public:true },
+    { id:'official', title:'DSH', index:officialIndex, bundled:resolve(assets, 'official.json'), public:true },
   ]
   const ids = new Set(sources.map(s => s.id))
   if (!Array.isArray(config?.sources)) {
@@ -55,7 +56,13 @@ export async function readIndex(source) {
 }
 
 // An index may name images from its own origin or its own local directory only.
-function imagePath(source, path) {
+function imagePath(source, path, revision) {
+  if (source.id === 'official') {
+    if (!/^images\/[\w-]+\.(?:png|jpe?g|webp)$/i.test(path) || !/^[a-f0-9]{16}$/.test(revision)) {
+      throw new Error('Invalid official image or revision')
+    }
+    return { root:assets, file:resolve(assets, path), url:new URL(path, source.index).href, revision }
+  }
   if (source.id === 'community') {
     if (!/^\/images\/[\w.-]+$/.test(path)) throw new Error('Invalid community image')
     return upstream + path.slice(1)
@@ -71,17 +78,30 @@ function imagePath(source, path) {
   return { root, file }
 }
 
-export async function readPicture(location) {
-  if (typeof location === 'string') return fetchBytes(location, 25 * 1024 * 1024)
+async function readLocalPicture(location) {
   const [root, file] = await Promise.all([realpath(location.root), realpath(location.file)])
   if (!file.startsWith(root + sep)) throw new Error('Invalid image path')
   return readFile(file)
+}
+
+export async function readPicture(location) {
+  const limit = 25 * 1024 * 1024
+  if (typeof location === 'string') return fetchBytes(location, limit)
+  if (!location.url) return readLocalPicture(location)
+  // A refreshed catalog can replace a bundled example without a plugin update.
+  const matches = bytes => createHash('sha256').update(bytes).digest('hex').startsWith(location.revision)
+  const local = await readLocalPicture(location).catch(() => null)
+  if (local && matches(local)) return local
+  const bytes = await fetchBytes(location.url, limit)
+  if (!matches(bytes)) throw new Error('Gallery image revision mismatch')
+  return bytes
 }
 
 export function parseIndex(source, data) {
   const community = source.id === 'community'
   if ((!Array.isArray(data.cases) && !Array.isArray(data.variants)) ||
       (community && !data.cases?.length) ||
+      (source.id === 'official' && !Number.isInteger(data.totalCases)) ||
       ((community || data.totalCases != null) && data.totalCases !== data.cases?.length)) {
     throw new Error('Incomplete index')
   }
@@ -97,8 +117,10 @@ export function parseIndex(source, data) {
     if (row.published === false) return null
     let picture
     if (text(row.image)) {
-      const location = imagePath(source, row.image)
-      const revision = createHash('sha256').update(JSON.stringify([location,row.imageRevision])).digest('hex').slice(0,20)
+      const location = imagePath(source, row.image, row.imageRevision)
+      // Keep the original file-based key so existing offline downloads survive migration.
+      const identity = source.id === 'official' ? { root:location.root, file:location.file } : location
+      const revision = createHash('sha256').update(JSON.stringify([identity,row.imageRevision])).digest('hex').slice(0,20)
       picture = id + '@' + revision
       images.set(picture, location)
     }

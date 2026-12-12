@@ -21,7 +21,11 @@ agent: excalidraw_edit(rename "auth" to "Auth service")
 
 ## Reference gallery
 
-Open the gallery below the asset library to browse examples, bookmark cases or adapt a prompt in the image generation form. See the [source guide](docs/GALLERY.md) for custom indexes and Nano Banana 3 variants. Community content comes from [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) ([license](assets/gallery/LICENSE)). Check third-party permissions with the original authors.
+Open the gallery below the asset library to browse examples, bookmark cases or adapt a prompt in the image generation form. See the [source guide](docs/GALLERY.md) for custom indexes and Nano Banana 3 variants.
+
+The [DSH image gallery](https://github.com/dake6767/dsh-image-gallery) updates independently. The coffee poster, mountain train and tea sticker are available offline. Other images are fetched on demand and cached locally.
+
+Community content comes from [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) ([license](assets/gallery/LICENSE)). Check third-party permissions with the original authors.
 
 ## My assets
 

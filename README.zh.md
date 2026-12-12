@@ -37,6 +37,8 @@ agent：excalidraw_edit(把 "auth" 改成 "鉴权服务")
 
 从画布右上角「资产库」下方打开画廊，按类别或作者查找社区作品，收藏案例、复制提示词或点「用同款」。模型版本可以手选，只有确认生成时才调用当前生图配置。图可拖到画布或聊天草稿。团队可通过[自定义索引](docs/GALLERY.md)发布案例和 Nano Banana 3 适配版本。
 
+[DSH 官方图库](https://github.com/dake6767/dsh-image-gallery) 独立更新。插件保留咖啡价签、山谷列车和茶山贴纸三张离线示例，其他图片按需下载并缓存。
+
 社区案例来自 [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2)，保留[项目许可](assets/gallery/LICENSE)，第三方示例使用前请核对原作者授权。
 
 ## 我的资产

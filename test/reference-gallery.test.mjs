@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -25,7 +26,7 @@ async function setup(t) {
   return { boot, settings, root, call: boot() }
 }
 
-test('bundled Nano Banana 3 cases have offline examples and reusable attributed prompts', async t => {
+test('the bundled Nano Banana 3 catalog offers three offline examples and all attributed prompts', async t => {
   const { call } = await setup(t)
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('Offline') })
   const { items } = (await call()).json
@@ -36,6 +37,7 @@ test('bundled Nano Banana 3 cases have offline examples and reusable attributed 
     assert.ok(variations.some(c => c.tags.includes(tag)), tag)
     assert.ok(examples.some(c => c.tags.includes(tag) && !c.tags.includes('创意变体')), tag)
   }
+  const offline = []
   for (const item of examples) {
     assert.ok(supportsNano(item) && isVerified(item, NANO), item.id)
     const preset = galleryPreset(item, item, null, new Map())
@@ -43,10 +45,46 @@ test('bundled Nano Banana 3 cases have offline examples and reusable attributed 
     assert.equal(preset.record.id, item.id)
     assert.ok(preset.record.link && preset.record.author)
     const response = await call(null, 'gallery?image=' + encodeURIComponent(preset.picture))
-    assert.equal(response.status, 200, item.id)
-    assert.match(response.headers['content-type'], /^image\//)
-    assert.ok(response.raw.length > 0)
+    if (response.status === 200) {
+      assert.match(response.headers['content-type'], /^image\//)
+      assert.ok(response.raw.length > 0)
+      offline.push(item.id)
+    }
   }
+  assert.deepEqual(offline.sort(), ['official:nb3-coffee-price', 'official:nb3-mist-depth', 'official:nb3-tea-badge'])
+})
+
+test('official updates preserve bookmarks, fetch only on demand and reject stale images', async t => {
+  const { call, boot } = await setup(t)
+  const root = 'https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/'
+  const id = 'official:nb3-coffee-price'
+  const first = (await call()).json.items.find(c => c.id === id)
+  await call({ action:'bookmark', id, value:true })
+  const bytes = blankPng()
+  const row = { id:'nb3-coffee-price', title:'Updated coffee', prompt:'New prompt',
+    image:'images/nb3-coffee-price.jpg', imageRevision:createHash('sha256').update(bytes).digest('hex').slice(0,16) }
+  let requests = 0
+  let offline = false
+  t.mock.method(globalThis,'fetch', async url => {
+    if (offline) throw new Error('Offline')
+    if (url === root + 'gallery.json') return Response.json({ totalCases:1, cases:[row] })
+    if (url === root + row.image) return new Response(++requests === 1 ? Buffer.from('stale') : bytes)
+    throw new Error('Other source')
+  })
+  const next = (await call({ action:'refresh' })).json.items.find(c => c.id === id)
+  assert.equal(next.title, row.title)
+  assert.notEqual(next.picture, first.picture)
+  assert.equal(requests, 0)
+  const picture = 'gallery?image=' + encodeURIComponent(next.picture)
+  assert.ok((await call(null, picture)).status >= 400)
+  assert.deepEqual((await call(null, picture)).raw, bytes)
+  offline = true
+  const reopen = boot()
+  const saved = (await reopen({ action:'refresh' })).json
+  assert.equal(saved.items.find(c => c.id === id).picture, next.picture)
+  assert.equal(saved.bookmarks[0].id, id)
+  assert.deepEqual((await reopen(null, picture)).raw, bytes)
+  assert.equal(requests, 2)
 })
 
 test('community cases are searchable offline and bookmarks span workspaces without importing images', async t => {

@@ -6,7 +6,11 @@
 
 插件自带 [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) 的主索引和许可，编号空间为 community。上游仅提供部分案例的原帖，缺失时回到仓库对应案例。请遵循[第三方内容说明](https://github.com/freestylefly/awesome-gpt-image-2/blob/main/README.zh-CN.md)和原作者许可。仓库 MIT 许可不保证第三方作品能用于商业用途。
 
-[DSH 内置索引](../assets/gallery/official.json) 的来源标识是 official。内置的 15 个 Nano Banana 3 案例使用独立改写的提示词生成，保留灵感来源链接。[原始示例图](../assets/gallery/images) 随插件分发，支持离线浏览。搜索「创意变体」可找到三张换题材的样图。搜索「上新构图」「卖点排版」或「标题穿插」可分别对照每组的两版设计。
+[DSH 官方图库](https://github.com/dake6767/dsh-image-gallery) 的来源标识沿用 `official`，原有收藏与作品来源仍然有效。首次打开从[随包索引](../assets/gallery/official.json)读取，刷新成功后使用[远程索引](https://raw.githubusercontent.com/dake6767/dsh-image-gallery/main/gallery.json)的本地缓存。插件自带咖啡价签、山谷列车和茶山贴纸的原图，其他图片首次查看需要联网。清理图片缓存后，三张随包原图仍可离线使用。
+
+维护者在独立图库的 main 分支更新 `gallery.json` 和 `images/`。官方索引必须带有 totalCases，图片路径使用 `images/文件名.jpg` 等相对路径，文件名限英文字母、数字、连字符或下划线，格式支持 JPEG、PNG、WebP。imageRevision 填写原图 SHA-256 的前 16 位小写十六进制字符。插件用它校验下载内容并判断是否可以使用随包图片。新增图库内容无需重新发布插件。
+
+首批 15 个 Nano Banana 3 案例使用独立改写的提示词生成，保留灵感来源链接。搜索「创意变体」可找到三张换题材的样图。搜索「上新构图」「卖点排版」或「标题穿插」可分别对照每组的两版设计。
 
 茶山贴纸、服务图标和锦鲤海报的示例均为透明 PNG。要复现透明效果，点「用同款」后请在生图面板选择「透明背景」。锦鲤海报适合放在浅色底上查看。
 
