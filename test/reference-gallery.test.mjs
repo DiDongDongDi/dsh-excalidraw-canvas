@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootHttpPlugin, callRoute } from './http-plugin.mjs'
+import { galleryPreset, isVerified, NANO, supportsNano } from '../src/client/gallery-models.js'
 
 const base = '/plugins/dsh-excalidraw-canvas/api/'
 async function setup(t) {
@@ -23,6 +24,30 @@ async function setup(t) {
   }
   return { boot, settings, root, call: boot() }
 }
+
+test('bundled Nano Banana 3 cases have offline examples and reusable attributed prompts', async t => {
+  const { call } = await setup(t)
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('Offline') })
+  const { items } = (await call()).json
+  const examples = items.filter(item => item.id.startsWith('official:nb3-'))
+  assert.ok(examples.length >= 15)
+  const variations = examples.filter(c => c.tags.includes('创意变体'))
+  for (const tag of ['上新构图', '卖点排版', '标题穿插']) {
+    assert.ok(variations.some(c => c.tags.includes(tag)), tag)
+    assert.ok(examples.some(c => c.tags.includes(tag) && !c.tags.includes('创意变体')), tag)
+  }
+  for (const item of examples) {
+    assert.ok(supportsNano(item) && isVerified(item, NANO), item.id)
+    const preset = galleryPreset(item, item, null, new Map())
+    assert.equal(preset.text, item.prompt)
+    assert.equal(preset.record.id, item.id)
+    assert.ok(preset.record.link && preset.record.author)
+    const response = await call(null, 'gallery?image=' + encodeURIComponent(preset.picture))
+    assert.equal(response.status, 200, item.id)
+    assert.match(response.headers['content-type'], /^image\//)
+    assert.ok(response.raw.length > 0)
+  }
+})
 
 test('community cases are searchable offline and bookmarks span workspaces without importing images', async t => {
   const { call, root, boot } = await setup(t)

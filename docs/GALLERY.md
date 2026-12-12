@@ -6,7 +6,11 @@
 
 插件自带 [awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) 的主索引和许可，编号空间为 community。上游仅提供部分案例的原帖，缺失时回到仓库对应案例。请遵循[第三方内容说明](https://github.com/freestylefly/awesome-gpt-image-2/blob/main/README.zh-CN.md)和原作者许可。仓库 MIT 许可不保证第三方作品能用于商业用途。
 
-维护者随插件发布时可编辑 `assets/gallery/official.json` 并将示例图放在旁边。该索引的来源标识是 official，初始为空。请只为实际验证的模型加实测标记。
+[DSH 内置索引](../assets/gallery/official.json) 的来源标识是 official。内置的 15 个 Nano Banana 3 案例使用独立改写的提示词生成，保留灵感来源链接。[原始示例图](../assets/gallery/images) 随插件分发，支持离线浏览。搜索「创意变体」可找到三张换题材的样图。搜索「上新构图」「卖点排版」或「标题穿插」可分别对照每组的两版设计。
+
+茶山贴纸、服务图标和锦鲤海报的示例均为透明 PNG。要复现透明效果，点「用同款」后请在生图面板选择「透明背景」。锦鲤海报适合放在浅色底上查看。
+
+「已验证」表示使用所列模型和提示词实际生成过示例图。示例均为平面图，可编辑文字与图层需要另行拆分。请只为实际验证的模型加实测标记。
 
 用户可在 `$DSH_HOME/excalidraw-canvas/gallery-sources.json` 注册其他索引。未设置 DSH_HOME 时使用主目录下的 `.dsh`。以下示例的远程地址需换成自己发布的地址，或移除该行。
 

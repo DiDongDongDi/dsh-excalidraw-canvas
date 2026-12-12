@@ -1,1 +1,532 @@
-{ "cases": [], "variants": [] }
+{
+  "totalCases": 15,
+  "cases": [
+    {
+      "id": "nb3-apple-hero",
+      "title": "红苹果上新主图",
+      "category": "电商",
+      "styles": [
+        "自然光",
+        "静物"
+      ],
+      "scenes": [
+        "电商"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "苹果",
+        "售价",
+        "主图",
+        "上新构图"
+      ],
+      "prompt": "3:4 画幅。奶油色纸面上，一只深红苹果立在画面中下部，左前方放半只切开的苹果。右上角伸入一小枝绿叶，枝影不压文字。左上用粗宋体分两行写「山野脆红」「新果上市」，第二行用暗红色。底部独立排「净重 2.5 kg」和「¥39.90」，右下放绿色圆角按钮「去尝鲜」。只出现指定文案，留出改价的宽度。",
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2130960169471488106",
+      "usage": "试着替换品种、净重和售价。想调整价格时，先用「拆图层 → 改文字」检查价签与按钮是否分开。",
+      "image": "images/nb3-apple-hero.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 120,
+      "imageRevision": "1542d01ee38b1bce",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-coffee-price",
+      "title": "咖啡豆主图与独立价签",
+      "category": "电商",
+      "styles": [
+        "棚拍",
+        "极简"
+      ],
+      "scenes": [
+        "电商"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "咖啡",
+        "价签",
+        "卖点",
+        "卖点排版"
+      ],
+      "prompt": "1:1 画幅。晨光从左上照在米白色无缝纸上。左下是一袋封口牛皮纸咖啡豆，袋面只印一枚山峰图案，三粒咖啡豆靠近袋脚。左上写「雾谷浅焙」，右上放赤陶色圆形价签「¥68」。右侧竖排三条短文案「白花」「青柑」「蜂蜜」，每条左侧各配一枚细线图标。图标不碰文字，袋子和地面接触阴影自然。",
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2131373345732018300",
+      "usage": "可替换烘焙度、风味词和价格。圆形价签、商品和三条卖点分区排布，适合练习单独改价。",
+      "image": "images/nb3-coffee-price.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 115,
+      "imageRevision": "d3b8900aa1468032",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-running-depth",
+      "title": "跑鞋穿过大标题",
+      "category": "海报",
+      "styles": [
+        "运动",
+        "硬光"
+      ],
+      "scenes": [
+        "海报"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "遮挡",
+        "穿插",
+        "景深",
+        "标题穿插"
+      ],
+      "prompt": "16:9 画幅。灰蓝灰泥墙有一道斜窗影，中央横排一个超宽白色粗体单词「STRIDE」。一只橘红跑鞋从左下朝右上悬浮，鞋身只压住 R、I 的下半部，鞋带边缘清楚。右下角在鞋前排一行小字「向风而跑」。墙、主标题、鞋、小字四个视觉层次分明。不要品牌标志。",
+      "author": "DSH 整理 · 灵感来自 @xiaoerzhan",
+      "sourceUrl": "https://x.com/xiaoerzhan/status/2130545891790688767",
+      "usage": "示例中鞋面也遮住了部分 D。可将 STRIDE 换成 SPRINT，拆层后先移开跑鞋检查完整字形。",
+      "image": "images/nb3-running-depth.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 110,
+      "imageRevision": "8d3439e55789ab4b",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-apple-spec",
+      "title": "苹果规格卡",
+      "category": "信息设计",
+      "styles": [
+        "网格",
+        "留白"
+      ],
+      "scenes": [
+        "信息设计"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "规格",
+        "参数",
+        "对齐"
+      ],
+      "prompt": "3:4 画幅。竖版生鲜商品规格页，暖白背景。左上粗宋体写「果品档案」，右上放一个红苹果小特写。中部用四根浅灰细横线分出三行，左列小号灰字依次为「品种」「净重」「储存」，右列深棕黑体依次为「红富士」「2.5 kg」「冷藏」。左右列各有固定起点，最后一列预留八个汉字的宽度。不生成其他参数。",
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2130960169471488106",
+      "usage": "适合三行商品参数。替换左列字段名与右列数据，给最长的字段值预留足够空间。",
+      "image": "images/nb3-apple-spec.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 105,
+      "imageRevision": "240683a2b8d37284",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-bread-slide",
+      "title": "酸种面包数据页",
+      "category": "信息设计",
+      "styles": [
+        "杂志",
+        "数据排版"
+      ],
+      "scenes": [
+        "信息设计"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "演示文稿",
+        "数字",
+        "图文"
+      ],
+      "prompt": "16:9 画幅。制作一页烘焙课堂投影片。右半幅是木板上一片酸种面包的切面微距，侧光照出气孔。左半幅纯暖白，顶部写「观察发酵」，中央用墨绿粗体写「12 h」，下方分行排「样本 A」「室温 22°C」。数字块和两行标签互不接触，左对齐，不加页码、标志和装饰文字。",
+      "author": "DSH 整理 · 灵感来自 @VaneAILab",
+      "sourceUrl": "https://x.com/VaneAILab/status/2130655212478013901",
+      "usage": "用一张切面照片讲清一个数字。换成自己的实验参数时，保留数字、样本名和温度三行的层级。",
+      "image": "images/nb3-bread-slide.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 100,
+      "imageRevision": "54180a1e3fb7c0be",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-mist-depth",
+      "title": "山谷列车的三层景深",
+      "category": "场景",
+      "styles": [
+        "纸雕",
+        "远近景"
+      ],
+      "scenes": [
+        "场景"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "视差",
+        "插画",
+        "无字"
+      ],
+      "prompt": "16:9 画幅。横版纸雕插画，远景是有雾的浅青群山和天光，山脊横贯画面。中景是一列朱红小火车驶过拱桥。近景有两簇墨绿松枝从左右下角伸入，只遮住部分桥墩。让三段轮廓凭明度就能区分，桥下留出河谷，不放任何文字或边框。",
+      "author": "DSH 整理 · 灵感来自 @GeekCatX",
+      "sourceUrl": "https://x.com/GeekCatX/status/2130703561499841012",
+      "usage": "用远山、拱桥和近景松枝练习景深。若要移动单独的景物，可在画布上选择「拆图层 → 拆素材」。",
+      "image": "images/nb3-mist-depth.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 95,
+      "imageRevision": "45aa3872befed3cb",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-oats-title",
+      "title": "早餐食谱标题卡",
+      "category": "电商",
+      "styles": [
+        "生活方式",
+        "自然光"
+      ],
+      "scenes": [
+        "电商"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "苹果",
+        "食谱",
+        "标题"
+      ],
+      "prompt": "4:5 画幅。一张竖版食谱卡，上方六成是俯拍照片，白瓷碗里放燕麦、酸奶和扇形排列的红苹果薄片，右边一柄木勺。下方米白色区域左对齐排「苹果燕麦碗」，用深棕粗宋体，字号允许同一行再加三个字。下方两枚分开的浅色短标签写「切片」「拌匀」。照片内不放字。",
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2130960169471488106",
+      "usage": "替换食材和两步短标签。较长的食谱名可放在下方的纯色留白区。",
+      "image": "images/nb3-oats-title.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 90,
+      "imageRevision": "c44467b35f4fd38a",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-earphones",
+      "title": "耳机横幅与双语标题",
+      "category": "海报",
+      "styles": [
+        "棚拍",
+        "暗调"
+      ],
+      "scenes": [
+        "海报"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "耳机",
+        "双语",
+        "排版"
+      ],
+      "prompt": "16:9 画幅。暗蓝色录音室，右侧为一副银色包耳耳机的侧面近景，细窄轮廓光勾出耳罩。左侧深蓝留白，上方白色大字「听见留白」，下方小一号英文「Space to listen」。两种文字共用左边线，英文与中文之间留一行呼吸空间。不要额外字样或商标。",
+      "author": "DSH 整理 · 灵感来自 @xiaoerzhan",
+      "sourceUrl": "https://x.com/xiaoerzhan/status/2130545891790688767",
+      "usage": "适合中英文双语横幅。替换标题时让中英文共用左边线，右侧保留耳机轮廓光。",
+      "image": "images/nb3-earphones.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 85,
+      "imageRevision": "97710aea75efa57e",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-soda-wrap",
+      "title": "青柚汽水曲面包装",
+      "category": "品牌",
+      "styles": [
+        "产品摄影",
+        "材质"
+      ],
+      "scenes": [
+        "品牌"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "包装",
+        "圆柱",
+        "色彩"
+      ],
+      "prompt": "4:5 画幅。垂直构图，浅灰影棚里只有一罐银色铝罐。罐身腰部印一圈嫩绿色 #B9DB6A 缎面油墨，深蓝色「青柚」两字沿圆柱弧度印刷。银色罐沿和拉环裸露，少量水珠跨过印刷边界。画面右上角另排一行平面标题「夏日清响」。不加其他字。",
+      "author": "DSH 整理 · 灵感来自 @xiaoerzhan",
+      "sourceUrl": "https://x.com/xiaoerzhan/status/2130545891790688767",
+      "usage": "罐身文字沿曲面印刷，画面标题单独排版。改标题时保留罐身图案，品牌色请以成图取样为准。",
+      "image": "images/nb3-soda-wrap.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 80,
+      "imageRevision": "df72808a0439b983",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-fig-brand",
+      "title": "无花果香氛品牌板",
+      "category": "品牌",
+      "styles": [
+        "编辑设计",
+        "品牌系统"
+      ],
+      "scenes": [
+        "品牌"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "包装",
+        "延展",
+        "统一性"
+      ],
+      "prompt": "4:3 画幅。一张香氛品牌提案板。左侧三分之一放一片无花果叶与切开的果实作为植物色彩样本。右侧等比例排白瓷蜡烛、琥珀色喷雾瓶和纸盒。每件产品只印同一枚简化的五裂叶图案，颜色统一为深靛蓝。底部单独一行衬线标题「夏末庭院」。避免把标题重复印在产品上。",
+      "author": "DSH 整理 · 灵感来自 @xiaoerzhan",
+      "sourceUrl": "https://x.com/xiaoerzhan/status/2130545891790688767",
+      "usage": "同一叶形串联蜡烛、喷雾瓶和纸盒。模型额外生成了英文副标题与色卡小字，交付前请核对或替换。",
+      "image": "images/nb3-fig-brand.jpg",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 75,
+      "imageRevision": "5aedae686b67a126",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-tea-badge",
+      "title": "茶山模切贴纸",
+      "category": "素材",
+      "styles": [
+        "扁平插画",
+        "模切"
+      ],
+      "scenes": [
+        "素材"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "贴纸",
+        "透明",
+        "轮廓"
+      ],
+      "prompt": "1:1 画幅。为茶叶小店绘制一枚独立的模切贴纸。两片深绿茶叶围绕一轮橙色太阳，下方两道浅绿山脊。封闭外轮廓有均匀白色模切边，整体居中，四周预留等宽安全区。背景透明，无投影、文字、桌面和棋盘格。",
+      "author": "DSH 整理 · 灵感来自 @AYi_AInotes",
+      "sourceUrl": "https://x.com/AYi_AInotes/status/2130680847716188270",
+      "usage": "点「用同款」后请选择「透明背景」。下载的 PNG 可叠放在其他画面上，白色轮廓是贴纸的一部分。",
+      "image": "images/nb3-tea-badge.png",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 70,
+      "imageRevision": "ea8d47384c8ff4da",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-service-icons",
+      "title": "六枚电商服务图标",
+      "category": "素材",
+      "styles": [
+        "线性图标",
+        "网格"
+      ],
+      "scenes": [
+        "素材"
+      ],
+      "topics": [
+        "Nano Banana 3"
+      ],
+      "tags": [
+        "图标",
+        "服务",
+        "透明"
+      ],
+      "prompt": "4:3 画幅。按三列两行等距排列六个图标，顺序为纸箱、货车、雨伞、日历、耳麦、回转箭头。深绿单线圆角笔画，每枚只点缀一个小橙点。保持视觉重量、线宽和安全区一致，每格主体居中，格与格之间无连线。透明底，不画网格本身，不放标签。",
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2131373345732018300",
+      "usage": "点「用同款」后请选择「透明背景」。六枚图标排在同一张 PNG 上，可按三列两行分别裁取。",
+      "image": "images/nb3-service-icons.png",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "verified": true,
+      "published": true,
+      "featured": true,
+      "weight": 65,
+      "imageRevision": "a26e8f23a69e9419",
+      "model": "gemini-nano-banana-3"
+    },
+    {
+      "id": "nb3-tide-vase",
+      "title": "潮汐花器上新主图",
+      "category": "电商",
+      "styles": [
+        "高级静物",
+        "冷调摄影"
+      ],
+      "scenes": [
+        "电商",
+        "家居"
+      ],
+      "tags": [
+        "花器",
+        "陶瓷",
+        "上新主图",
+        "上新构图",
+        "创意变体"
+      ],
+      "prompt": "4:5 画幅。为海边陶艺工作室设计一张限量上新广告。整个影棚是深孔雀蓝的弧形墙与同色台面，水波反光从左下斜掠过背景。右侧占画面三分之二，一只不对称的月白釉陶瓶，瓶腹有细腻的开片纹，细长瓶口插一枝弯曲的珊瑚橙花，花影落在右侧。左边留一条干净的深色竖带，用象牙白高对比宋体竖排四个字「潮汐花器」。左下横排一行小字「手作限定」，下面单独一行醒目价格「¥268」。底部靠右放描边细框「查看系列」。克制的独立设计品牌摄影，只有指定文字，不画标志和水印。",
+      "usage": "沿用苹果主图的标题、售价和行动按钮，改用竖排标题与深色水光影棚。可以把花器换成台灯，保留左侧文字区。",
+      "topics": [
+        "Nano Banana 3",
+        "创意变体"
+      ],
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2130960169471488106",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "weight": 118,
+      "image": "images/nb3-tide-vase.jpg",
+      "imageRevision": "4e8b3bf65634d926",
+      "model": "gemini-nano-banana-3",
+      "verified": true,
+      "published": true,
+      "featured": true
+    },
+    {
+      "id": "nb3-night-lantern",
+      "title": "露营灯与票根价签",
+      "category": "电商",
+      "styles": [
+        "孔版印刷",
+        "复古插画"
+      ],
+      "scenes": [
+        "电商",
+        "户外"
+      ],
+      "tags": [
+        "露营灯",
+        "价签",
+        "卖点",
+        "卖点排版",
+        "创意变体"
+      ],
+      "prompt": "3:4 画幅。一张复古户外用品商店的孔版印刷海报，粗纤维本白纸，墨蓝、橙红和暖黄三色套印，保留细密网点与轻微错版。海报上方跨栏排墨蓝粗黑体标题「入夜以后」。画面中部是一盏大号老式提梁露营灯，发亮的灯芯投出三角形暖黄光束，背景仅有松林剪影和一小片星空。灯的右下角压着一张略微倾斜的橙红色票根，票根两侧有半圆缺口，中央用大白字写「¥129」。底部留完整纸色横条，均分三栏，分别画一个极简小图标并配清晰短字「暖光」「调光」「可悬挂」。只印这些文字，不出现英文、编号或其他价格。",
+      "usage": "沿用咖啡海报的独立价签和三条卖点，改成票根与横排图标。试着换掉灯具和三条短文案，保留套印质感。",
+      "topics": [
+        "Nano Banana 3",
+        "创意变体"
+      ],
+      "author": "DSH 整理 · 灵感来自 @berryxia",
+      "sourceUrl": "https://x.com/berryxia/status/2131373345732018300",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "weight": 113,
+      "image": "images/nb3-night-lantern.jpg",
+      "imageRevision": "84885c25600d3d84",
+      "model": "gemini-nano-banana-3",
+      "verified": true,
+      "published": true,
+      "featured": true
+    },
+    {
+      "id": "nb3-koi-type",
+      "title": "锦鲤穿字展览海报",
+      "category": "海报",
+      "styles": [
+        "东方美学",
+        "水墨拼贴"
+      ],
+      "scenes": [
+        "展览",
+        "文化活动"
+      ],
+      "tags": [
+        "锦鲤",
+        "文字穿插",
+        "展览",
+        "标题穿插",
+        "创意变体",
+        "透明"
+      ],
+      "prompt": "4:5 画幅。设计一张当代水墨展的竖版主视觉。浅米色宣纸带有细微纤维，画面中央用两枚极大的墨黑色现代宋体汉字「潮生」上下竖排，笔画硬朗，字面占画面高度七成。唯一一尾鲜明的朱砂红锦鲤从右下向左上游过两字交界，弯曲的鱼身挡住「潮」下缘一小段笔画，半透明的长尾穿过「生」的第一横，保留两字的可读性。淡墨水纹只在鱼尾附近散开。左下角用小黑体横排两行「当代水墨展」「06.12 — 08.30」，周围留白。鱼在大字之前，小字完整清晰。不要印章、英文、边框、其他鱼或额外文字。",
+      "usage": "示例使用「透明背景」生成，未保留提示词中的宣纸底。可叠放在浅米色纸面上，或选择「普通图片」尝试直接生成纸底海报。",
+      "topics": [
+        "Nano Banana 3",
+        "创意变体"
+      ],
+      "author": "DSH 整理 · 灵感来自 @xiaoerzhan",
+      "sourceUrl": "https://x.com/xiaoerzhan/status/2130545891790688767",
+      "recommended": [
+        "gemini-nano-banana-3"
+      ],
+      "weight": 108,
+      "image": "images/nb3-koi-type.png",
+      "imageRevision": "a8a038f6056db5cf",
+      "model": "gemini-nano-banana-3",
+      "verified": true,
+      "published": true,
+      "featured": true
+    }
+  ],
+  "variants": []
+}
