@@ -261,6 +261,7 @@ function applyPlugin(ctx) {
           t,
           lang: activeLanguage(locale),
           onToggleFullscreen: toggleFullscreen,
+          showConversation: () => ctx.get('layout')?.selectPanel(null),
           onOpenPluginSettings: openPluginSettings,
         }),
       }, Panel))

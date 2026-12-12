@@ -45,6 +45,7 @@ import {
   writeSidecarAsset,
 } from './src/host/asset-store.js'
 import { createHostDisplayCompressor } from './src/host/image-compress.js'
+import { assetLibrary } from './src/host/asset-library.js'
 import { parseMermaid } from './mermaid.js'
 
 export const name = 'excalidraw'
@@ -802,6 +803,57 @@ export async function apply(ctx, config) {
   }
 
   // ---------------------------------------------------------------------------
+  const libraryFor = root => assetLibrary({
+    root,
+    lock: withDocumentLock,
+    directory: config.directory, readDocument,
+    inspect: bytes => {
+      const mimeType = sniffImage(bytes) ?? (/^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(bytes.toString('utf8', 0, 1024)) ? 'image/svg+xml' : null)
+      return mimeType ? { mimeType, ...imageSize(bytes, mimeType) } : null
+    },
+  })
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE}/api/library`,
+    handler: async (request, response) => {
+      try {
+        const params = new URL(request.url, 'http://localhost').searchParams
+        const root = resolve(workspaceOf(ctx, config, params.get('session')).root)
+        const id = params.get('id')
+        const input = request.method === 'GET'
+          ? { action: id ? 'file' : 'list', id, scan: params.has('scan') }
+          : request.method === 'POST' ? await readBody(request) : null
+        if (!input) throw new HttpError(405, 'GET or POST required')
+        if (input.action === 'selection') {
+          input.source = identityOf({ ...requestOf(input.target), session: params.get('session') }).path
+        }
+        const result = await libraryFor(root).execute(input)
+        if (result.bytes) {
+          response.writeHead(200, {
+            'content-type': result.type, 'Cache-Control': 'private, no-store',
+            'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+            'X-Content-Type-Options': 'nosniff',
+          })
+          response.end(result.bytes)
+        } else sendJson(response, 200, result)
+      } catch (error) {
+        sendJson(response, error.status ?? 500, { error: error.message })
+      }
+    },
+  }), 'dsh-excalidraw-canvas: workspace asset library')
+
+  // A failed library update must not turn a successful canvas save into a conflict.
+  // A later scan retries documents whose revisions have not been indexed.
+  const collectAssets = async (identity, scene, rev) => {
+    if (!scene?.elements?.some(el => !el.isDeleted && (el.type === 'image' || el.customData?.libraryId || el.customData?.dshSvgSource))) return
+    try {
+      await libraryFor(identity.root).record(scene, identity.path, dirname(identity.file), rev)
+    } catch (error) {
+      noteRequest('library', { status: 500, error: error.message })
+    }
+  }
+
   // Browser routes
   // ---------------------------------------------------------------------------
   ctx.effect(() => ctx.webServer.register({
@@ -1095,6 +1147,7 @@ export async function apply(ctx, config) {
           writeMeta,
         )
         const persistedScene = writeMeta.writtenScene ?? sceneToWrite
+        await collectAssets(identity, persistedScene, rev)
         const syncedFileIds = Object.keys(pruneOrphanFiles(persistedScene, { includeDeletedElements: true }).scene.files ?? {})
         const fileMeta = await collectFileMeta(persistedScene, file)
         noteRequest('save', { name: canvas, session: body.session ?? null, status: 200, file })
@@ -1732,7 +1785,7 @@ export async function apply(ctx, config) {
       const prov = metadataList[index]?.provenance
       if (!prov || typeof prov !== 'object') return undefined
       const cleaned = {}
-      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt']) {
+      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt', 'composition']) {
         if (prov[key] !== undefined && prov[key] !== null && prov[key] !== '') cleaned[key] = prov[key]
       }
       if (cleaned.createdAt === undefined) cleaned.createdAt = new Date().toISOString()
@@ -2030,7 +2083,10 @@ export async function apply(ctx, config) {
           })
           if (rendered.ok === true) renderedBytes = rendered.bytes
         }
-        return writeDocument(identity.file, scene, rev, renderedBytes)
+        const meta = {}
+        const written = await writeDocument(identity.file, scene, rev, renderedBytes, meta)
+        await collectAssets(identity, meta.writtenScene, written)
+        return written
       },
       build: existing => applyOnHostOnce(identity, op, existing),
       attempts: 2,
@@ -3710,6 +3766,8 @@ export async function apply(ctx, config) {
     const exportedLayers = []
 
     const placementLayout = args.placement ?? args.layout ?? 'row'
+    const composition = decomposeMode || segmentMode || ['frames', 'stack'].includes(placementLayout)
+      ? randomUUID() : null
     let originalOffset = 0
     if (args.includeOriginal === true && placementLayout === 'frames' && references.length > 0) {
       const ref0 = references[0]
@@ -3759,6 +3817,7 @@ export async function apply(ctx, config) {
       })
       generatedSizes.push(dims)
       const provenance = {
+        ...(composition ? { composition } : {}),
         prompt: item.prompt ?? item.description,
         ...(resolvedBackend?.profile ? { profile: resolvedBackend.profile } : {}),
         backend: outcome.provider ?? backend.provider,

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../index.js'
+import { callRoute } from './http-plugin.mjs'
 import { blankPng } from '../src/host/excalidraw-image.js'
 import { gcSidecarAssets, readSidecarAsset } from '../src/host/asset-store.js'
 import { DECOMPOSE_MODEL } from '../src/host/image-generator.js'
@@ -53,30 +54,14 @@ async function bootHarness(workspace) {
     effect: fn => fn?.(),
     inject() {},
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
-    webServer: { register: route => { routes.set(route.path, route); return () => {} } },
+    webServer: { register: route => { routes.set(route.path, route.handler); return () => {} } },
   }, { directory: 'excalidraw', openOnDraw: false, applyTimeoutMs: 4000, exportTimeoutMs: 10000 })
   return { tools, routes }
 }
 
 async function postRoute(routes, path, body) {
-  const route = routes.get(path)
-  assert.ok(route, `route ${path} must exist`)
-  let status = 0
-  let raw = ''
-  await route.handler(
-    {
-      method: 'POST',
-      url: path,
-      async *[Symbol.asyncIterator]() {
-        yield Buffer.from(JSON.stringify(body), 'utf8')
-      },
-    },
-    {
-      writeHead(code) { status = code },
-      end(buf) { raw = buf ? Buffer.from(buf).toString('utf8') : '' },
-    },
-  )
-  return { status, body: raw ? JSON.parse(raw) : {} }
+  const result = await callRoute(routes, 'POST', path, body)
+  return { status: result.status, body: result.json }
 }
 
 test('excalidraw_generate_image mode="svg_layering" builds editable hybrid Layer Frame, preserves raw .svg from GC, and honors includePreview', async (t) => {
@@ -151,6 +136,14 @@ test('excalidraw_generate_image mode="svg_layering" builds editable hybrid Layer
   assert.ok(svgRef && svgRef.endsWith('.svg'), `expected .svg sidecar ref, got ${svgRef}`)
   const storedRaw = await readSidecarAsset(canvasDir, svgRef)
   assert.ok(storedRaw && storedRaw.buffer.toString('utf8').includes('双十二超级大促'))
+
+  const library = '/plugins/dsh-excalidraw-canvas/api/library'
+  const { items } = (await callRoute(routes, 'GET', library)).json
+  assert.equal(items.length, 1)
+  assert.equal(items[0].layers, 4)
+  const saved = (await callRoute(routes, 'GET', library + '?id=' + items[0].id)).json
+  assert.equal(saved.svg, 'data:image/svg+xml;base64,' + Buffer.from(SAMPLE_SVG).toString('base64'))
+  assert.equal(saved.elements.filter(el => el.type === 'text').length, 2)
 
   // Force GC must keep the raw .svg while the Layer Frame is live on the Canvas.
   const gc = await gcSidecarAssets(canvasDir, [docPath], async p => JSON.parse(await readFile(p, 'utf8')), { force: true })

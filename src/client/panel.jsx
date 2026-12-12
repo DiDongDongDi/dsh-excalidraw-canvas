@@ -33,6 +33,7 @@ import {
   ThemeAutoIcon,
 } from './icons.jsx'
 import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
+import { AssetLibrary } from './asset-library.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { ImageInspectorPanel } from './image-inspector-panel.jsx'
 import { normalizeFrameChildrenOrder } from './frame-layers.js'
@@ -773,6 +774,8 @@ function renderPanel(props) {
   const [failure, setFailure] = useState(null)
   /** Which picture button has its format menu open: `save`, `download` or null. */
   const [formatMenu, setFormatMenu] = useState(null)
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [selectionSaved, setSelectionSaved] = useState(0)
   const [aiPopover, setAiPopover] = useState(null) // null | { mode: 'single' | 'layers', referenceElementId?: string | null }
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
   const [localJobs, setLocalJobs] = useState([])
@@ -1589,6 +1592,44 @@ function renderPanel(props) {
       setFailure(`${t('send.failed')}: ${error.message}`)
     }
   }, [flash, t])
+
+  async function saveSelection() {
+    try {
+      const api = apiRef.current
+      const ids = new Set(Object.keys(api.getAppState().selectedElementIds))
+      const all = api.getSceneElements()
+      for (const el of all) if (ids.has(el.frameId)) ids.add(el.id)
+      const elements = selectionElements(all, ids)
+      if (!elements.length) return flash(t('send.none'), 'info')
+      const files = {}
+      for (const el of elements) {
+        if (el.type === 'image') files[el.fileId] = api.getFiles()[el.fileId]
+      }
+      await canvasApi.changeLibrary(sessionId, {
+        action: 'selection', target, name: targetLabel(target) + ' · ' + new Date().toLocaleTimeString(),
+        scene: { elements, files },
+      })
+      setSelectionSaved(count => count + 1)
+      setLibraryOpen(true)
+      flash(t('library.saved'))
+    } catch (err) {
+      setFailure(err.message)
+    }
+  }
+
+  async function sendAssets(files) {
+    if (!document.querySelector('[data-composer-card]') && props.showConversation) {
+      if (!await flush()) throw new Error(t('error.save'))
+      props.showConversation()
+      for (let i = 0; i < 40 && !document.querySelector('[data-composer-card]'); i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    }
+    if (!document.querySelector('[data-composer-card]')) throw new Error(t('library.composer'))
+    const watched = composerChanged(1200)
+    if (!dropIntoComposer(files) || !await watched) throw new Error(t('send.failed'))
+    flash(t('send.original'))
+  }
 
   /** Dismiss one local generation placeholder without aborting (used on completion or error dismiss). */
   const dismissGenerationJob = useCallback((jobId) => {
@@ -2599,6 +2640,7 @@ function renderPanel(props) {
               target={target}
               sessionId={sessionId}
               initialMode={aiPopover.mode}
+              libraryReference={aiPopover.reference}
               referenceElementId={aiPopover.referenceElementId ?? null}
               onClose={() => setAiPopover(null)}
               onOpenSettings={() => {
@@ -2685,12 +2727,21 @@ function renderPanel(props) {
             onConvertToSvg={convertSelectedToSvg}
             onOpenCustomLayers={id => setAiPopover({ mode: 'layers', referenceElementId: id })}
             onUpscaleImage={upscaleSelectedImage}
+            onSaveSelection={saveSelection}
             onSendSelection={() => void sendSelection(3)}
             onOpenSettings={() => {
               if (props.onOpenPluginSettings?.() !== true) {
                 setAiSettingsOpen(true)
               }
             }}
+          />
+          <AssetLibrary
+            key={sessionId ?? 'root'} selectionSaved={selectionSaved} t={t} session={sessionId} dark={theme} apiRef={apiRef} canvasRef={canvasBoxRef}
+            readOnly={claim !== 'free'} status={status} open={libraryOpen} setOpen={setLibraryOpen}
+            source={target?.path ?? options.find(entry => entry.name === currentLabel)?.path}
+            paths={options.map(entry => entry.path)} send={sendAssets}
+            jump={path => { void flush().then(ok => { if (ok) setTarget({ path }) }) }}
+            regenerate={reference => setAiPopover({ mode: 'single', reference })}
           />
           <CanvasMinimap apiRef={apiRef} />
         </div>

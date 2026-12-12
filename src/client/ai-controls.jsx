@@ -47,7 +47,7 @@ function parseLayerLines(text, aspectRatio) {
 
 /** Top-toolbar AI Generate popover (single image + custom multi-layer mode). */
 export function AiGeneratePopover(props) {
-  const { t, target, sessionId, initialMode = 'single', referenceElementId = null, onClose, onOpenSettings, onSubmitJob, onGenerated, onError } = props
+  const { t, target, sessionId, initialMode = 'single', libraryReference, referenceElementId = null, onClose, onOpenSettings, onSubmitJob, onGenerated, onError } = props
   const [config, setConfig] = useState(null)
   const [mode, setMode] = useState(initialMode)
   const [prompt, setPrompt] = useState('')
@@ -88,6 +88,7 @@ export function AiGeneratePopover(props) {
       session: sessionId,
       ...(profile !== '' ? { profile } : {}),
       aspectRatio: ratio,
+      ...(libraryReference ? { reference: libraryReference } : {}),
       ...(referenceElementId ? { reference: { elementId: referenceElementId } } : {}),
     }
     let jobMode = 'single'
@@ -142,7 +143,7 @@ export function AiGeneratePopover(props) {
     } finally {
       setBusy(false)
     }
-  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, referenceElementId, selector.effectiveLabel, selector.effectiveProfile, sessionId, t, target, transparent])
+  }, [busy, includePreview, mode, onClose, onError, onGenerated, onSubmitJob, profile, prompt, ratio, libraryReference, referenceElementId, selector.effectiveLabel, selector.effectiveProfile, sessionId, t, target, transparent])
 
   return (
     <div className="dxc-ai-popover" role="dialog" aria-label={t('ai.title')}>
@@ -159,6 +160,7 @@ export function AiGeneratePopover(props) {
         </button>
       </div>
 
+      {libraryReference && <small>{libraryReference.name}</small>}
       <div className="dxc-ai-tabs">
         <button
           type="button"
@@ -1220,6 +1222,9 @@ export function SelectionFloatingBar(props) {
             <span>{busy && activeDrawer === 'upscale' ? t('ai.upscaling') : t('ai.upscale')}</span>
           </button>
         )}
+        <button type="button" className="dxc-capsule-btn" onClick={props.onSaveSelection} disabled={busy}>
+          {t('library.save')}
+        </button>
         <button
           type="button"
           className="dxc-capsule-btn"

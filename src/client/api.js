@@ -94,6 +94,9 @@ function targetBody(target) {
 
 /** The canvas API the panel calls. */
 export const canvasApi = {
+  library: (session, scan) => get('/library' + withSession(scan ? 'scan=1' : '', session)),
+  libraryFile: (id, session) => BASE + '/library' + withSession('id=' + encodeURIComponent(id), session),
+  changeLibrary: (session, body) => post('/library' + withSession('', session), body),
   /** Inventory of canvases, pending open requests, and queue lengths. */
   state: (session) => get(`/state${withSession('', session)}`),
   /**

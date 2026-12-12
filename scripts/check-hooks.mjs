@@ -17,7 +17,7 @@
 import { readFileSync } from 'node:fs'
 
 /** Files whose component bodies are checked. */
-const FILES = ['src/client/panel.jsx', 'src/client/index.jsx', 'src/client/ai-controls.jsx']
+const FILES = ['src/client/panel.jsx', 'src/client/index.jsx', 'src/client/ai-controls.jsx', 'src/client/asset-library.jsx']
 
 /** Read the parameter list of a `function name(...)` declaration. */
 const FUNCTION = /function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/g

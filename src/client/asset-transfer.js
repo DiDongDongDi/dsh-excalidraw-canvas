@@ -1,0 +1,116 @@
+import { CaptureUpdateAction, exportToBlob, getCommonBounds, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
+import { imageElements } from './diagram.js'
+import { canvasApi } from './api.js'
+
+export function dataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error)
+    reader.onload = () => resolve(reader.result)
+    reader.readAsDataURL(file)
+  })
+}
+
+export async function loadAsset(item, session) {
+  if (item.payload) return item.payload
+  const response = await fetch(canvasApi.libraryFile(item.id, session))
+  if (!response.ok) throw new Error(item.name)
+  return item.scene ? response.json() : response.blob()
+}
+
+export async function imageBlob(payload, preview = false) {
+  if (payload instanceof Blob) return payload
+  const { elements, files } = payload
+  if (elements.length === 1 && elements[0].type === 'image' && !elements[0].crop && !elements[0].angle) {
+    const file = files[elements[0].fileId]
+    if (payload.singleLayer) return (await fetch(file.dataURL)).blob()
+  }
+  return exportToBlob({
+    elements, files, mimeType: 'image/png', exportPadding: 0,
+    appState: { exportBackground: false, exportWithDarkMode: false, exportScale: preview ? 1 : 2 },
+    ...(preview ? { maxWidthOrHeight: 420 } : {}),
+  })
+}
+
+export function namedImage(name, blob) {
+  const ext = blob.type.split('/')[1]?.split('+')[0] || 'png'
+  const stem = name.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(png|jpe?g|gif|webp|svg)$/i, '')
+  return new File([blob], stem + '.' + ext, { type: blob.type })
+}
+
+export function download(file) {
+  const url = URL.createObjectURL(file)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+
+// Each placement owns its bindings and files. References outside the selection are detached.
+function cloneSelection(payload, libraryId) {
+  const ids = new Map(payload.elements.map(el => [el.id, crypto.randomUUID()]))
+  const groups = new Map()
+  const fileIds = new Map()
+  const files = Object.values(payload.files).map(file => {
+    const id = crypto.randomUUID()
+    fileIds.set(file.id, id)
+    return { id, dataURL: file.dataURL, mimeType: file.mimeType, created: Date.now() }
+  })
+  function binding(value) {
+    return ids.has(value?.elementId) ? { ...value, elementId: ids.get(value.elementId) } : null
+  }
+  const elements = payload.elements.map(el => ({
+    ...el, id: ids.get(el.id), index: null, isDeleted: false, locked: false,
+    customData: { ...el.customData, libraryId },
+    groupIds: (el.groupIds ?? []).map(key => {
+      if (!groups.has(key)) groups.set(key, crypto.randomUUID())
+      return groups.get(key)
+    }),
+    frameId: ids.get(el.frameId) ?? null,
+    ...(el.fileId ? { fileId: fileIds.get(el.fileId) } : {}),
+    ...(el.containerId ? { containerId: ids.get(el.containerId) ?? null } : {}),
+    ...(el.startBinding ? { startBinding: binding(el.startBinding) } : {}),
+    ...(el.endBinding ? { endBinding: binding(el.endBinding) } : {}),
+    boundElements: el.boundElements?.filter(b => ids.has(b.id)).map(b => ({ ...b, id: ids.get(b.id) })) ?? null,
+  }))
+  return { elements, files }
+}
+
+export async function placement(item, payload) {
+  if (!(payload instanceof Blob)) return cloneSelection(payload, item.id)
+  const dataURL = await dataUrl(payload)
+  const img = new Image()
+  img.src = dataURL
+  await img.decode()
+  const width = Math.min(560, img.naturalWidth)
+  const height = width * img.naturalHeight / img.naturalWidth
+  const id = crypto.randomUUID()
+  const elements = imageElements([{
+    id: crypto.randomUUID(), x: 0, y: 0, width, height, fileId: id, customData: { libraryId: item.id },
+  }])
+  return { elements, files: [{ id, dataURL, created: Date.now(), mimeType: payload.type }] }
+}
+
+export function placeAssets(api, parts, point) {
+  const state = api.getAppState()
+  const center = viewportCoordsToSceneCoords(point ?? {
+    clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2,
+  }, state)
+  const boxes = parts.map(part => getCommonBounds(part.elements))
+  const total = boxes.reduce((sum, [left, , right]) => sum + right - left, 0) + (parts.length - 1) * 24
+  let cursor = center.x - total / 2
+  const added = parts.flatMap((part, i) => {
+    const [left, top, right, bottom] = boxes[i]
+    const dx = cursor - left
+    const dy = center.y - (top + bottom) / 2
+    cursor += right - left + 24
+    return part.elements.map(el => ({ ...el, x: el.x + dx, y: el.y + dy }))
+  })
+  api.addFiles(parts.flatMap(p => p.files))
+  api.updateScene({
+    elements: [...api.getSceneElements(), ...added],
+    appState: { selectedElementIds: Object.fromEntries(added.map(el => [el.id, true])), selectedGroupIds: {}, editingGroupId: null },
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+  })
+}
