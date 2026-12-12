@@ -1,3 +1,4 @@
+import { basename, join } from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../index.js'
@@ -38,68 +39,55 @@ function createMockCtx(skills) {
   }
 }
 
-test('registers excalidraw-design skill via DSH registerProvider with user & model invocation', async () => {
-  let provider = null
-  const skills = {
-    registerProvider(factory) {
-      provider = factory({ signal: new AbortController().signal, invalidate() {} })
-      return () => { provider = null }
-    },
+function assertSkills(skills, source) {
+  assert.deepEqual(skills.map(skill => skill.name).sort(), ['excalidraw-design', 'excalidraw-diagrams'])
+  for (const skill of skills) {
+    assert.equal(skill.source, source)
+    assert.deepEqual(skill.invocation, { modelInvocable: true, userInvocable: true })
+    assert.equal(skill.resourceBase.kind, 'directory')
+    assert.equal(basename(skill.resourceBase.path), skill.name)
+    assert.equal(skill.path, join(skill.resourceBase.path, 'SKILL.md'))
+    assert.ok(!skill.content.startsWith('---'))
+    const catalog = skill.description + ' ' + skill.whenToUse
+    if (skill.name === 'excalidraw-design') {
+      assert.match(catalog, /GIF/)
+      assert.doesNotMatch(catalog, /架构图|Mermaid/)
+      assert.match(skill.content, /excalidraw_generate_image/)
+      assert.doesNotMatch(skill.content, /excalidraw_draw/)
+    } else {
+      assert.match(catalog, /架构图/)
+      assert.doesNotMatch(catalog, /GIF|生图/)
+      assert.match(skill.content, /excalidraw_draw/)
+      assert.match(skill.content, /excalidraw_mermaid/)
+      assert.doesNotMatch(skill.content, /excalidraw_generate_image/)
+    }
   }
-  apply(createMockCtx(skills), {
-    directory: 'excalidraw',
-    openOnDraw: true,
-    applyTimeoutMs: 1000,
-    exportTimeoutMs: 1000,
-    imageProvider: '',
-    imageBaseUrl: '',
-    imageModel: '',
-    imageApiKey: '',
-    imageConcurrency: 3,
-  })
+}
 
-  assert.ok(provider, 'skills.registerProvider must be invoked')
+test('DSH discovers two independently invocable skills through one provider', async () => {
+  const providers = []
+  apply(createMockCtx({
+    registerProvider(factory) { providers.push(factory()) },
+    register() { assert.fail('a provider already handles both skills') },
+  }), { directory: 'excalidraw' })
+
+  assert.equal(providers.length, 1)
+  const [provider] = providers
   assert.equal(provider.name, 'dsh-excalidraw-canvas')
-
   const candidates = await provider.list({})
-  assert.equal(candidates.length, 1)
-  const [skill] = candidates
-  assert.equal(skill.name, 'excalidraw-design')
-  assert.equal(skill.source, 'bundled')
-  assert.equal(skill.provider, 'dsh-excalidraw-canvas')
-  assert.deepEqual(skill.invocation, { modelInvocable: true, userInvocable: true })
-
-  const loaded = await provider.get(skill, {})
-  assert.equal(loaded.name, 'excalidraw-design')
-  assert.ok(!loaded.content.startsWith('---'), 'frontmatter should be stripped from skill body')
-  assert.match(loaded.content, /excalidraw_generate_image/)
-  assert.match(loaded.content, /excalidraw_draw/)
+  for (const entry of candidates) {
+    assert.equal(entry.provider, provider.name)
+    assert.equal(entry.content, undefined)
+  }
+  const loaded = await Promise.all(candidates.map(entry => provider.get(entry, {})))
+  assertSkills(loaded, 'bundled')
+  assert.equal(await provider.get({ name: 'unknown' }), undefined)
 })
 
-test('falls back to skills.register when registerProvider is absent', () => {
-  let registered = null
-  const skills = {
-    register(def) {
-      registered = def
-      return () => {}
-    },
-  }
-  apply(createMockCtx(skills), {
-    directory: 'excalidraw',
-    openOnDraw: true,
-    applyTimeoutMs: 1000,
-    exportTimeoutMs: 1000,
-    imageProvider: '',
-    imageBaseUrl: '',
-    imageModel: '',
-    imageApiKey: '',
-    imageConcurrency: 3,
-  })
-
-  assert.ok(registered)
-  assert.equal(registered.name, 'excalidraw-design')
-  assert.deepEqual(registered.invocation, { modelInvocable: true, userInvocable: true })
-  assert.match(registered.content, /excalidraw_generate_image/)
+test('skills.register fallback exposes both skill directories', () => {
+  const registered = []
+  apply(createMockCtx({ register(def) { registered.push(def) } }), { directory: 'excalidraw' })
+  assertSkills(registered, 'runtime')
 })
 
 test('primary button uses theme-aware foreground token for dark mode legibility', () => {

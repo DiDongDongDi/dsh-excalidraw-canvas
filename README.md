@@ -48,6 +48,17 @@ Runtimes sharing a `DSH_HOME` can reuse saved canvas image settings. For a stand
 - **Edit** a workspace image, a DSH attachment or a saved image by canvas name and element ID. Relative paths refer to the workspace on the DSH host.
 - **Live selection** requires an open panel. Rendering sketches and exporting whole canvases still require a browser. Generating and editing original images work without one.
 
+### Use skills in DSH chat
+
+Describe the task or select a skill explicitly.
+
+| Task | Skill | Example |
+| --- | --- | --- |
+| Architecture, flowcharts and Mermaid | [`/excalidraw-diagrams`](skills/excalidraw-diagrams/SKILL.md) | `/excalidraw-diagrams Draw a flowchart for checkout, inventory reservation and shipping` |
+| Image generation, editing, poster layers and GIFs | [`/excalidraw-design`](skills/excalidraw-design/SKILL.md) | `/excalidraw-design Use GPT Image 2.6 to make a looping GIF of the selected submarine` |
+
+Without an open panel, supply a workspace image path or attach the source image.
+
 ## Architecture and flowcharts
 
 Describe a system in DSH chat or paste Mermaid and ask the agent for editable nodes and connections. Drawing and exporting diagrams require no image backend.
@@ -209,8 +220,6 @@ Open **Export** to preview a selection or the whole canvas. Download the result 
 In **Canvas Storage & Optimization**, you can switch to single-file inline storage or keep external originals and display lighter WebP copies. Handwriting fonts ship with the plugin. Poster fonts load from a CDN on demand by default. Choose **Local fonts only** to disable that request.
 
 ## Developer reference
-
-Invoke [`/excalidraw-design`](skills/excalidraw-design/SKILL.md) directly in DSH chat. Try `/excalidraw-design Use GPT Image 2.6 to make a looping GIF of the selected submarine`. Without an open panel, supply a workspace image path or attach the source image.
 
 <details>
 <summary>Eight agent tools and background execution</summary>

@@ -7,7 +7,7 @@ import { apply } from '../index.js'
 import { blankPng } from '../src/host/excalidraw-image.js'
 import { saveImageConfig } from '../src/host/image-settings.js'
 
-async function loadDesign(workspace) {
+async function loadSkills(workspace) {
   let provider
   const tools = new Map()
   await apply({
@@ -18,13 +18,12 @@ async function loadDesign(workspace) {
     },
     tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
   }, { directory: 'excalidraw', openOnDraw: false })
-  const [candidate] = await provider.list()
-  const skill = await provider.get(candidate)
-  return { skill, tools }
+  const skills = new Map()
+  for (const entry of await provider.list()) skills.set(entry.name, await provider.get(entry))
+  return { design: skills.get('excalidraw-design'), diagrams: skills.get('excalidraw-diagrams'), tools }
 }
 
-test('the published catalog, entrypoint and optional guides agree with the registered tools', async () => {
-  const { skill, tools } = await loadDesign()
+async function loadGuide(skill, path) {
   const raw = await readFile(skill.path, 'utf8')
   const [, header, body] = raw.split(/^---\r?$/m)
   for (const key of ['name', 'description', 'whenToUse']) {
@@ -32,19 +31,22 @@ test('the published catalog, entrypoint and optional guides agree with the regis
     assert.ok(header.split(/\r?\n/).includes(key + ': ' + skill[key]))
   }
   assert.equal(skill.content, body.trim())
-  const references = new Map()
-  for (const [, path] of skill.content.matchAll(/\]\((references\/[\w-]+\.md)\)/g)) {
-    references.set(path, await readFile(join(skill.resourceBase.path, path), 'utf8'))
+  assert.ok(skill.content.includes('](' + path + ')'))
+  return readFile(join(skill.resourceBase.path, path), 'utf8')
+}
+
+test('each catalog entry resolves its own guide and the skills cover the registered tools', async () => {
+  const { design, diagrams, tools } = await loadSkills()
+  const layers = await loadGuide(design, 'references/layers.md')
+  const guide = await loadGuide(diagrams, 'references/diagrams.md')
+  for (const name of tools.keys()) {
+    assert.ok(design.content.includes(name) || diagrams.content.includes(name), name)
   }
-  const layers = references.get('references/layers.md')
-  const diagrams = references.get('references/diagrams.md')
-  assert.ok(layers && diagrams)
-  for (const name of tools.keys()) assert.ok(skill.content.includes(name), name)
   for (const mode of tools.get('excalidraw_generate_image').parameters.properties.mode.enum) {
-    assert.ok(skill.content.includes('`' + mode + '`'), mode)
+    assert.ok(design.content.includes('`' + mode + '`'), mode)
   }
   for (const layout of tools.get('excalidraw_draw').parameters.properties.layout.enum) {
-    assert.ok(diagrams.includes(layout), layout)
+    assert.ok(guide.includes(layout), layout)
   }
   // Preserve the observed geometry and payload failures in the detailed guide.
   assert.match(layers, /1\.45x|1\.45×/)
@@ -69,7 +71,7 @@ test('run the skill examples against tool-only DSH with named Banana and GIF pro
     else process.env.DSH_HOME = previous
     await rm(workspace, { recursive: true, force: true })
   })
-  const { skill, tools } = await loadDesign(workspace)
+  const { design: skill, tools } = await loadSkills(workspace)
   const read = tools.get('excalidraw_read')
   const generate = tools.get('excalidraw_generate_image')
   const [night, loop] = [...skill.content.matchAll(/```json\n([\s\S]+?)\n```/g)].map(m => JSON.parse(m[1]))
@@ -119,4 +121,17 @@ test('run the skill examples against tool-only DSH with named Banana and GIF pro
   assert.equal(form.get('output_format'), 'gif')
   assert.deepEqual(Buffer.from(await form.get('image').arrayBuffer()), png)
   assert.deepEqual(await readFile(join(workspace, animation.placed[0].path)), Buffer.from(gif, 'base64'))
+})
+
+test('the diagram example creates editable shapes without a panel or an image model', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-diagrams-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const { diagrams, tools } = await loadSkills(workspace)
+  const example = JSON.parse(diagrams.content.match(/```json\n([\s\S]+?)\n```/)[1])
+  const drawn = await tools.get('excalidraw_draw').execute(example, {})
+  assert.ok(drawn.applied, drawn.summary)
+  const scene = JSON.parse(await readFile(join(workspace, 'excalidraw', example.name + '.excalidraw'), 'utf8'))
+  const labels = scene.elements.filter(e => e.type === 'text').map(e => e.text)
+  assert.deepEqual(labels.sort(), example.nodes.map(n => n.label).sort())
+  assert.ok(scene.elements.some(e => e.type === 'arrow' && e.startBinding && e.endBinding))
 })

@@ -1489,62 +1489,50 @@ export async function apply(ctx, config) {
     }, 'dsh-excalidraw-canvas: web lifecycle')
   })
 
-  // Register the bundled `excalidraw-design` skill through DSH's canonical
-  // `skills.registerProvider` API (with `skills.register` fallback for minimal
-  // test harnesses). Calling `registerProvider` directly on the injected scope
-  // attaches its lifecycle to Cordis automatically without nested effects and
-  // makes `/excalidraw-design` both user-invocable and model-invocable.
+  // Keep both skills on the same provider, with separate resource directories.
   ctx.inject(['skills'], (owner) => {
     const skills = owner.skills ?? owner.get?.('skills')
-    if (skills === undefined) return
-    const skillDir = join(PACKAGE_DIR, 'skills', 'excalidraw-design')
-    const skillPath = join(skillDir, 'SKILL.md')
-    let initialRaw
-    try {
-      initialRaw = readFileSync(skillPath, 'utf8')
-    } catch {
-      return
-    }
-    const stripFrontmatter = (raw) => raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
-    // The bundled skill uses single-line, plain-text catalog fields. Both
-    // registration paths advertise the same triggers as the packaged file.
-    const header = initialRaw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? ''
-    const field = key => header.split(/\r?\n/).find(line => line.startsWith(key + ':'))?.slice(key.length + 1).trim()
-    const skillMeta = {
-      name: 'excalidraw-design',
-      description: field('description'),
-      whenToUse: field('whenToUse'),
-      invocation: { modelInvocable: true, userInvocable: true },
-    }
-    if (typeof skills.registerProvider === 'function') {
-      const providerName = 'dsh-excalidraw-canvas'
-      const candidate = {
-        ...skillMeta,
-        provider: providerName,
-        source: 'bundled',
-        rank: 600,
-        path: skillPath,
-        locator: skillPath,
-        resourceBase: { kind: 'directory', path: skillDir },
+    if (!skills) return
+    const providerName = 'dsh-excalidraw-canvas'
+    const stripFrontmatter = raw => raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim()
+    const candidates = []
+    for (const name of ['excalidraw-design', 'excalidraw-diagrams']) {
+      const dir = join(PACKAGE_DIR, 'skills', name)
+      const path = join(dir, 'SKILL.md')
+      let raw
+      try {
+        raw = readFileSync(path, 'utf8')
+      } catch {
+        continue
       }
+      // Bundled catalog fields are single-line plain text.
+      const header = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] ?? ''
+      const field = key => header.split(/\r?\n/).find(line => line.startsWith(key + ':'))?.slice(key.length + 1).trim()
+      const meta = {
+        name, path,
+        description: field('description'),
+        whenToUse: field('whenToUse'),
+        invocation: { modelInvocable: true, userInvocable: true },
+        resourceBase: { kind: 'directory', path: dir },
+      }
+      if (typeof skills.registerProvider === 'function') {
+        candidates.push({ ...meta, provider: providerName, source: 'bundled', rank: 600, locator: path })
+      } else {
+        skills.register?.({ ...meta, source: 'runtime', content: stripFrontmatter(raw) })
+      }
+    }
+    if (candidates.length) {
       skills.registerProvider(() => ({
         name: providerName,
-        list: () => Promise.resolve([candidate]),
+        list: () => Promise.resolve(candidates),
         async get(entry, options) {
-          const { rank: _rank, locator, ...summary } = entry
-          const targetPath = typeof locator === 'string' ? locator : skillPath
-          const raw = await readFile(targetPath, { encoding: 'utf8', signal: options?.signal })
+          const candidate = candidates.find(skill => skill.name === entry.name)
+          if (!candidate) return
+          const { rank, locator, ...summary } = candidate
+          const raw = await readFile(locator, { encoding: 'utf8', signal: options?.signal })
           return { ...summary, content: stripFrontmatter(raw) }
         },
       }))
-    } else if (typeof skills.register === 'function') {
-      skills.register({
-        ...skillMeta,
-        source: 'runtime',
-        path: skillPath,
-        resourceBase: { kind: 'directory', path: skillDir },
-        content: stripFrontmatter(initialRaw),
-      })
     }
   })
 

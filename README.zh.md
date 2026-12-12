@@ -48,6 +48,17 @@ dsh --profile headless "把工作区 photos/lighthouse.png 改成夜景，保留
 - **改图**可用工作区图片、DSH 附件，或已保存的画布名和图片元素 ID。远程调用时，路径相对于运行 DSH 的工作区。
 - **当前选区**需要打开面板。渲染手绘选区或导出整张画布仍需浏览器，直接生图和改原图无需浏览器。
 
+### 在 DSH 对话中使用技能
+
+可以直接描述需求，也可以用命令指定技能。
+
+| 任务 | 技能 | 示例 |
+| --- | --- | --- |
+| 架构图、流程图、Mermaid | [`/excalidraw-diagrams`](skills/excalidraw-diagrams/SKILL.md) | `/excalidraw-diagrams 画出下单、锁定库存和发货的流程图` |
+| 生图、改图、海报拆层、GIF | [`/excalidraw-design`](skills/excalidraw-design/SKILL.md) | `/excalidraw-design 用 GPT Image 2.6 把选中的潜艇做成循环 GIF` |
+
+没有打开画布时，可把“选中的潜艇”换成工作区图片路径或随消息附图。
+
 ## 架构与流程图
 
 直接在 DSH 对话里描述系统，或粘贴 Mermaid 代码，让 Agent 转成可编辑的节点和连线。绘图和导出无需配置生图模型。
@@ -202,8 +213,6 @@ flowchart LR
 在「画布存储与瘦身」中可以改用单文件内嵌，或在外置模式下用 WebP 显示副本并保留原图。手写字体随包提供，在线海报字体默认按需从 CDN 加载，可改为「仅本地字体」。
 
 ## 开发参考
-
-可以直接在 DSH 对话中输入 [`/excalidraw-design`](skills/excalidraw-design/SKILL.md) 明确调用设计技能。例如 `/excalidraw-design 用 GPT Image 2.6 把选中的潜艇做成循环 GIF`。没有打开画布时，可把“选中的潜艇”换成工作区图片路径或随消息附图。
 
 <details>
 <summary>8 个 Agent 工具与后台执行</summary>

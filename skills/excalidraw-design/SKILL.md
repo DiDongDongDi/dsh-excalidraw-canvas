@@ -1,7 +1,7 @@
 ---
 name: excalidraw-design
-description: Use DSH excalidraw_* tools to generate or edit images with Nano Banana 3 or GPT Image, animate looping GIFs, create editable posters and layers, or draw Excalidraw and Mermaid diagrams. Pass workspace image paths directly, without shell checks. Works with a canvas panel or headless.
-whenToUse: 生图、改图、选中图片做循环 GIF、草图重绘、改海报文字、拆图层、抠图、局部重绘、高清放大、架构图、流程图。Use for image files, attachments, canvas selections, visual design and editable diagrams, including SDK and A2A requests.
+description: Use DSH excalidraw_* tools to generate or edit images with Nano Banana 3 or GPT Image, make looping GIFs, and create editable posters and image layers. Pass workspace image paths directly, without shell checks. Works with a canvas panel or headless.
+whenToUse: 生图、改图、选中图片做循环 GIF、草图重绘、改海报文字、拆图层、抠图、局部重绘、高清放大。Use for visual design with files, attachments or canvas selections, including SDK and A2A requests.
 user-invocable: true
 ---
 
@@ -15,11 +15,10 @@ Use the registered tools directly. A request to design, generate or edit an imag
 |---|---|
 | Generate an image, redraw a sketch, restyle a photo or make a GIF | `excalidraw_generate_image` in `single` mode (default). Include the source for edits. |
 | Place a file or attachment on an existing canvas | `excalidraw_add_images`. Use `layout` for placement here and `placement` on generation calls. |
-| Change existing editable text or a diagram node | `excalidraw_read({name})` then `excalidraw_edit` with `edits: [{id, label}]`. Preserve other elements. |
+| Change editable poster text | `excalidraw_read({name})` then `excalidraw_edit` with `edits: [{id, label}]`. Preserve other elements. |
 | Convert flat poster text to editable layers | `svg_layering`. Request separate text fields and verify the returned editable text count. |
 | Extract objects at original positions / reconstruct a full stack | `segment` for cutouts, `decompose` for 3–6 reconstructed layers. See [layers](references/layers.md) for depth stacks and text behind subjects. |
 | Local masked repair / higher resolution | `inpaint` with a matching binary PNG mask (white edits, black protects) / `upscale` with `imageSize` of 2K or 4K. Both need a reference. |
-| Create an editable architecture diagram, flowchart or technical chart | `excalidraw_draw` for nodes and edges, `excalidraw_mermaid` for Mermaid input. See [diagrams](references/diagrams.md) for layouts, groups and verification. Both default to replace. Use a new name or merge when adding to existing work. |
 
 ## Resolve the source before spending a request
 

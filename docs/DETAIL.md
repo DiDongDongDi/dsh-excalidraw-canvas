@@ -42,10 +42,9 @@ When the same file is open in two views, use **Edit here** to switch the active 
   target to the bottom. The recommended modeling is still to end the branch in a
   node whose label states the action ("提示：格式错误 / 返回重试") — the shipped
   skill says so, and the tool description repeats the short version.
-- **A shipped skill.** The Host half registers `excalidraw-design` as a bundled
-  skill. Its entrypoint covers image profiles, reference selection and
-  delivery. The package includes separate guides for layered posters and
-  diagrams that agents can load on demand from the skill resource directory.
+- **Two bundled skills.** Use `/excalidraw-diagrams` for editable diagrams and
+  Mermaid, or `/excalidraw-design` for image generation, editing, GIFs and posters.
+  Each skill loads its own detailed guide on demand.
 - **Two-way editing.** Manual edits autosave about half a second after you stop.
   An agent operation is applied to the live editor and saved the same way.
 
