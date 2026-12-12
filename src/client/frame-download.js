@@ -17,7 +17,17 @@ export async function frameDownloadFile(active, elements, render) {
   if (!units.length) return null
   const name = filename(active.frame.name)
   if (units.length === 1) return render(name, units[0].items.map(detached))
+  return zipFiles(name, units, async (unit, i, prefix) => {
+    const label = filename(active.layers[i].label)
+    try {
+      return await render(prefix + ' - ' + label, unit.items.map(detached))
+    } catch (error) {
+      throw new Error(`${label} · ${error.message}`, { cause: error })
+    }
+  })
+}
 
+export async function zipFiles(name, units, render) {
   // The images are already compressed. Append one at a time and only offer a
   // download after every entry and the central directory have been written.
   const chunks = []
@@ -28,17 +38,11 @@ export async function frameDownloadFile(active, elements, render) {
   const digits = Math.max(2, String(units.length).length)
   for (const [i, unit] of units.entries()) {
     const prefix = String(i + 1).padStart(digits, '0')
-    const label = filename(active.layers[i].label)
-    let file
-    try {
-      file = await render(prefix + ' - ' + label, unit.items.map(detached))
-    } catch (error) {
-      throw new Error(`${label} · ${error.message}`, { cause: error })
-    }
+    const file = await render(unit, i, prefix)
     const entry = new ZipPassThrough(file.name)
     archive.add(entry)
     entry.push(new Uint8Array(await file.arrayBuffer()), true)
   }
   archive.end()
-  return new File(chunks, name + '.zip', { type: 'application/zip' })
+  return new File(chunks, filename(name) + '.zip', { type: 'application/zip' })
 }

@@ -31,9 +31,11 @@ Drag an asset to a canvas or the chat input, or use its quick actions. Chat atta
 
 The library keeps independent local copies under `$DSH_HOME/excalidraw-canvas/libraries`, separated by workspace path. This uses additional disk space. Removing the last canvas placement leaves the asset available. Deleting a library item leaves existing canvas copies intact.
 
-## Download a frame
+## Export images and frames
 
-Select a frame and use **Download** in the Actions panel or the top toolbar. A single layer downloads directly. Multiple layers download as one ZIP in front-to-back order, including hidden layers. Bound labels stay with their shapes. To export the visible composition cropped to the frame, choose PNG or JPG from the toolbar dropdown.
+Open **Export** to preview the selection or entire canvas. Save beside the document or download locally. Unedited images keep the original file by default. Image frames use the pixel density of the largest visible image. Choose canvas size or enter linked custom dimensions to resample. Multi-image and multi-frame selections default to a ZIP. The **Canvas file** tab exports the whole editable document.
+
+The Actions panel still offers one-click downloads. A frame with multiple layers downloads as one ZIP in front-to-back order, including hidden layers. Bound labels stay with their shapes. The toolbar defaults to a composite for one frame and lets you switch to a layer ZIP.
 
 ## Install
 
@@ -250,8 +252,8 @@ endpoint, or a local CLI), exposed as `excalidraw_generate_image` (and driven fr
   Chrome/Chromium/Edge binary if installed (or `EXCALIDRAW_CHROME_PATH`); all
   scene write/read/edit/Mermaid/image tools run in pure Node.js with no browser
   required.
-- PNG exports render at 2x by default (the panel button and `excalidraw_export`);
-  pass `scale: 1–4` for a different multiplier. A 1x PNG is one pixel per scene
+- Diagram exports and `excalidraw_export` use 2x by default.
+  Pass `scale: 1–4` for a different multiplier. A 1x PNG is one pixel per scene
   unit, which is why a hand drawing can look soft.
 - Mermaid support is a lightweight Host reader covering the 8 diagram types
   above (not full Mermaid styling such as `classDef`, flowchart `subgraph`

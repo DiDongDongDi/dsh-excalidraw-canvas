@@ -22,7 +22,6 @@ import {
   CanvasIcon,
   DownloadIcon,
   FitIcon,
-  ImageIcon,
   MaximizeIcon,
   MoonIcon,
   PlusIcon,
@@ -37,10 +36,11 @@ import { AssetLibrary } from './asset-library.jsx'
 import { ReferenceGallery } from './reference-gallery.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
 import { ImageInspectorPanel } from './image-inspector-panel.jsx'
-import { canDownloadOriginal, exportPadding } from './image-export.js'
-import { download, namedImage } from './asset-transfer.js'
+import { exportKind, exportPadding } from './image-export.js'
+import { download } from './asset-transfer.js'
 import { normalizeFrameChildrenOrder, resolveActiveFrame } from './frame-layers.js'
-import { frameDownloadFile } from './frame-download.js'
+import { prepareDesign, designFile, frameFile } from './design-export.js'
+import { ExportDialog } from './export-dialog.jsx'
 import { CanvasMinimap } from './canvas-minimap.jsx'
 import { GenerationOverlay } from './generation-overlay.jsx'
 import { computePlaceholderRect, mergeHostAndLocalJobs } from './generation-jobs.js'
@@ -91,9 +91,6 @@ const OPS_INTERVAL_MS = 1200
 const SAVE_DELAY_MS = 450
 /** How long the "agent updated" hint stays on screen. */
 const HINT_MS = 4000
-/** The glyph on a split button's format caret. */
-const CARET = '\u25BE'
-
 /**
  * Which panel is editing which document, inside this page.
  *
@@ -308,70 +305,35 @@ function selectionElements(all, ids) {
   return all.filter(element => !element.isDeleted && wanted.has(element.id))
 }
 
-/**
- * Render the active Excalidraw scene (or current selection) to a Blob.
- *
- * Kept at module scope so both `flushOnce` (for `.excalidraw.png`/`.excalidraw.svg`
- * autosave) and toolbar export/download share the exact same rendering path
- * without hook ordering entanglement.
- */
-async function renderSceneBlob(api, format, scale = EXPORT_SCALE, honourSelection = true, embedScene = false) {
-  if (api === null) return null
+/** Whole-document rendering for editable files and explicit agent scale requests. */
+async function renderSceneBlob(api, format, scale = EXPORT_SCALE) {
+  const elements = api.getSceneElements()
   const multiplier = Math.min(4, Math.max(1, Math.round(scale)))
-  const all = api.getSceneElements()
-  const ids = api.getAppState()?.selectedElementIds ?? {}
-  const selected = honourSelection ? Object.keys(ids).filter(id => ids[id]) : []
-  let elements = all
-  let scoped = false
-  if (selected.length > 0) {
-    const wanted = new Set(selected)
-    for (const element of all) if (wanted.has(element.frameId)) wanted.add(element.id)
-    const picked = selectionElements(all, wanted)
-    if (picked.length > 0) {
-      elements = picked
-      scoped = true
-    }
-  }
-  const exportingFrame = selected.length === 1
-    ? elements.find(el => el.id === selected[0] && el.type === 'frame')
-    : undefined
-  const blob = await renderElementsBlob(elements, api.getFiles(), api.getAppState(), format, multiplier, { embedScene, exportingFrame })
-  return { blob, scoped }
-}
-
-async function renderElementsBlob(elements, files, appState, format, multiplier, { embedScene, exportingFrame } = {}) {
-  const editablePng = format === 'excalidraw.png'
-  const editableSvg = format === 'excalidraw.svg'
-  const embed = embedScene === true || editablePng || editableSvg
-  const isSvg = format === 'svg' || editableSvg
-  // JPEG has no alpha channel; embedded editable images also look best with a solid backdrop.
-  const opaque = format === 'jpg' || format === 'jpeg'
+  const embed = format === 'excalidraw.png' || format === 'excalidraw.svg'
   const options = {
     elements,
     appState: {
-      ...appState,
-      exportBackground: opaque || embed,
-      ...(opaque ? { viewBackgroundColor: '#ffffff' } : {}),
+      ...api.getAppState(),
+      exportBackground: embed,
       exportWithDarkMode: false,
       exportEmbedScene: embed,
       exportScale: multiplier,
     },
-    files,
-    exportingFrame,
-    exportPadding: exportingFrame ? 0 : exportPadding(elements),
+    files: api.getFiles(),
+    exportPadding: exportPadding(elements),
   }
-  return isSvg
-    ? new Blob([(await exportToSvg(options)).outerHTML], { type: 'image/svg+xml' })
-    : await exportToBlob({
-      ...options,
-      mimeType: opaque ? 'image/jpeg' : 'image/png',
-      ...(opaque ? { quality: 0.92 } : {}),
-      getDimensions: (width, height) => ({
-        width: Math.round(width * multiplier),
-        height: Math.round(height * multiplier),
-        scale: multiplier,
-      }),
-    })
+  if (format === 'svg' || format === 'excalidraw.svg') {
+    return new Blob([(await exportToSvg(options)).outerHTML], { type: 'image/svg+xml' })
+  }
+  return exportToBlob({
+    ...options,
+    mimeType: 'image/png',
+    getDimensions: (width, height) => ({
+      width: Math.round(width * multiplier),
+      height: Math.round(height * multiplier),
+      scale: multiplier,
+    }),
+  })
 }
 
 /**
@@ -550,8 +512,8 @@ function renderPanel(props) {
   const [status, setStatus] = useState('saved')
   const [hint, setHint] = useState(null)
   const [failure, setFailure] = useState(null)
-  /** Which picture button has its format menu open: `save`, `download` or null. */
-  const [formatMenu, setFormatMenu] = useState(null)
+  const [exportDoc, setExportDoc] = useState(null)
+  useEffect(() => { setExportDoc(null) }, [canvas])
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [downloadingFrame, setDownloadingFrame] = useState(false)
   const [galleryTarget, visitCase] = useState(null)
@@ -840,8 +802,7 @@ function renderPanel(props) {
       const docFormat = current ? docFormatRef.current : formatOfTarget(payload.target)
       let imageBase64
       if (current && apiRef.current !== null && (docFormat === 'excalidraw.png' || docFormat === 'excalidraw.svg')) {
-        const rendered = await renderSceneBlob(apiRef.current, docFormat, EXPORT_SCALE, false, true)
-        if (rendered !== null) imageBase64 = await base64Of(rendered.blob)
+        imageBase64 = await base64Of(await renderSceneBlob(apiRef.current, docFormat))
       }
 
       // Incremental delta save: for `.excalidraw`, omit already-synced image payloads
@@ -1193,124 +1154,53 @@ function renderPanel(props) {
     }
   }
 
-  /**
-   * Render one exported image and hand it to the Host.
-   *
-   * Excalidraw renders at one CSS pixel per scene unit unless
-   * `appState.exportScale` says otherwise, which is why a hand drawing exported
-   * once looked soft next to the editor.
-   * @param format - `png`, `jpg` or `svg`.
-   * @param scale - pixel multiplier, 1 to 4.
-   */
-  const renderCanvasBlob = useCallback(async (format, scale = EXPORT_SCALE, honourSelection = true, embedScene = false) => {
-    return renderSceneBlob(apiRef.current, format, scale, honourSelection, embedScene)
+  /** Save a whole-document export beside its source. */
+  const exportCanvas = useCallback(async (format, scale = EXPORT_SCALE) => {
+    const api = apiRef.current
+    const target = latestRef.current.target
+    const session = sessionRef.current
+    const editable = format === 'excalidraw.png' || format === 'excalidraw.svg'
+    const scene = editable ? sceneOf(api) : undefined
+    const blob = await renderSceneBlob(api, format, scale)
+    await canvasApi.asset(target, format, await base64Of(blob), session, scene)
   }, [])
 
-  /** Save the rendered picture beside the document, where the agent can read it. */
-  const exportCanvas = useCallback(async (format, scale = EXPORT_SCALE, honourSelection = true) => {
-    const editable = format === 'excalidraw.png' || format === 'excalidraw.svg'
-    const rendered = await renderCanvasBlob(format, scale, editable ? false : honourSelection, editable)
-    if (rendered === null) return false
-    const scenePayload = editable && apiRef.current !== null ? sceneOf(apiRef.current) : undefined
-    await canvasApi.asset(latestRef.current.target, format, await base64Of(rendered.blob), sessionRef.current, scenePayload)
-    return rendered.scoped
-  }, [renderCanvasBlob, sessionId])
-
-  /**
-   * Save the picture, reporting the format that was actually written.
-   * @param format - `png`, `jpg`, `excalidraw.png`, or `excalidraw.svg`.
-   */
-  const savePicture = useCallback((format = 'png') => {
-    void exportCanvas(format).then(
-      scoped => {
-        if (format === 'excalidraw.png') flash(t('export.doneEditablePng'))
-        else if (format === 'excalidraw.svg') flash(t('export.doneEditableSvg'))
-        else if (format === 'jpg') flash(t(scoped ? 'export.doneJpgSelection' : 'export.doneJpg'))
-        else flash(t(scoped ? 'export.doneSelection' : 'export.done'))
-      },
-      error => setFailure(`${t('error.export')}: ${error.message}`),
-    )
-  }, [exportCanvas, flash, t])
-
-  /**
-   * Hand the same bytes to the browser as a download.
-   *
-   * Saving beside the document keeps the picture next to its canvas, which is
-   * what the agent needs; a download lands in the user's own Downloads folder,
-   * which is what they need when they are about to paste it somewhere else.
-   */
-  const downloadCanvas = useCallback(async (format = 'png', scale = EXPORT_SCALE) => {
-    const rawLabel = targetLabel(latestRef.current.target) || 'canvas'
-    const label = rawLabel.replace(/\.excalidraw(?:\.(?:png|svg))?$/i, '') || 'canvas'
-    if (format === 'excalidraw') {
-      // Self-contained portable `.excalidraw` with all referenced images embedded inline.
-      let portableScene = null
-      try {
-        if (dirtyRef.current !== null) await flush()
-        const payload = await canvasApi.scene(latestRef.current.target, sessionRef.current, { hydrate: true })
-        if (payload?.scene) portableScene = payload.scene
-      } catch {
-        // Fall back to the live in-memory scene when Host fetch is unreachable.
-      }
-      if (portableScene === null && apiRef.current !== null) {
-        portableScene = sceneOf(apiRef.current)
-      }
-      if (portableScene === null) return false
-      const blob = new Blob([`${JSON.stringify(portableScene, null, 2)}\n`], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${label}.excalidraw`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 10000)
-      return false
+  function exportDocument(api) {
+    const elements = api.getSceneElements()
+    const selected = api.getAppState().selectedElementIds
+    const ids = new Set(Object.keys(selected).filter(id => selected[id]))
+    for (const el of elements) if (ids.has(el.frameId)) ids.add(el.id)
+    const selection = selectionElements(elements, ids)
+    return {
+      elements, selection, kind:exportKind(selection), key:canvas, target, session:sessionId,
+      files:api.getFiles(), meta:fileMetaRef.current, name:targetLabel(target) || 'canvas',
+      unavailable:t('imgInfo.unavailable'), empty:t('export.empty'), invalid:t('export.invalid'),
     }
-    const editable = format === 'excalidraw.png' || format === 'excalidraw.svg'
-    const rendered = await renderCanvasBlob(format, scale, !editable, editable)
-    if (rendered === null) return false
-    const blob = rendered.blob
-    // `jpeg` and `jpg` are the same thing, and the file wants `.jpg`.
-    const extension = format === 'jpg' || format === 'jpeg' ? 'jpg' : format
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${label}.${extension}`
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    // The browser needs the URL alive until the download starts.
-    window.setTimeout(() => URL.revokeObjectURL(url), 10000)
-    return rendered.scoped
-  }, [flush, renderCanvasBlob])
+  }
 
-  /**
-   * Download the picture, naming the file after its real format.
-   * @param format - `png`, `jpg`, `excalidraw.png`, `excalidraw.svg`, or `excalidraw`.
-   */
-  const downloadPicture = useCallback((format = 'png') => {
-    void downloadCanvas(format).then(
-      scoped => {
-        if (format === 'excalidraw') flash(t('export.downloadedExcalidraw'))
-        else if (format === 'excalidraw.png') flash(t('export.downloadedEditablePng'))
-        else if (format === 'excalidraw.svg') flash(t('export.downloadedEditableSvg'))
-        else if (format === 'jpg') flash(t(scoped ? 'export.downloadedJpgSelection' : 'export.downloadedJpg'))
-        else flash(t(scoped ? 'export.downloadedSelection' : 'export.downloaded'))
-      },
-      error => setFailure(`${t('error.export')}: ${error.message}`),
-    )
-  }, [downloadCanvas, flash, t])
-
-  async function originalImage(file, assetPath) {
-    const ref = file?.originalAssetPath || assetPath || file?.assetPath
-    const url = ref ? canvasApi.assetFile(ref, target, sessionId) : file?.dataURL
-    if (!ref && !url?.startsWith('data:image/')) throw new Error(t('imgInfo.unavailable'))
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(t('imgInfo.unavailable'))
-    const blob = await response.blob()
-    if (!blob.type.startsWith('image/')) throw new Error(t('imgInfo.unavailable'))
-    return blob
+  async function submitExport({ save, file, fileFormat }) {
+    if (fileFormat === 'excalidraw') {
+      let scene = sceneOf(apiRef.current)
+      try {
+        if (dirtyRef.current === null || await flush()) {
+          const payload = await canvasApi.scene(exportDoc.target, exportDoc.session, { hydrate:true })
+          scene = payload?.scene ?? scene
+        }
+      } catch {
+        // Keep the live, hydrated scene when the host cannot be reached.
+      }
+      download(new File([JSON.stringify(scene, null, 2)], exportDoc.name + '.excalidraw', { type:'application/json' }))
+    } else if (fileFormat) {
+      if (save) await exportCanvas(fileFormat)
+      else {
+        const blob = await renderSceneBlob(apiRef.current, fileFormat)
+        download(new File([blob], exportDoc.name + '.' + fileFormat, { type:blob.type }))
+      }
+    } else if (save) {
+      const extension = file.name.split('.').pop().toLowerCase()
+      await canvasApi.asset(exportDoc.target, extension, await base64Of(file), exportDoc.session)
+    } else download(file)
+    flash(t(save ? 'export.saved' : 'export.downloadedFile'))
   }
 
   async function downloadSelectedImage(info) {
@@ -1320,42 +1210,26 @@ function renderPanel(props) {
     if (!selected[info.elementId] || Object.keys(selected).filter(id => selected[id]).length !== 1) return
     const image = api.getSceneElements().find(el => el.id === info.elementId && el.type === 'image')
     if (!image || image.fileId !== info.fileId) return
-    if (!canDownloadOriginal(image)) return downloadPicture('png')
-
     try {
-      const blob = await originalImage(api.getFiles()[image.fileId], info.assetPath)
-      download(namedImage(targetLabel(target) || 'image', blob))
-      flash(t('imgInfo.downloaded'))
+      const design = await prepareDesign(exportDocument(api), [image])
+      download(await designFile(design))
+      flash(t('export.downloadedFile'))
     } catch (error) {
       setFailure(`${t('error.export')}: ${error.message}`)
     }
   }
 
-  // The toolbar's format menu still requests a composite PNG or JPG explicitly.
   async function downloadSelection(expectedFrameId) {
     const api = apiRef.current
     if (!api || downloadingFrame) return
     const elements = api.getSceneElements()
     const active = resolveActiveFrame(elements, api.getAppState())
-    if (expectedFrameId && (!active?.frameSelected || active.frame.id !== expectedFrameId)) return
-    if (!active?.frameSelected) return downloadPicture('png')
+    if (!active?.frameSelected || active.frame.id !== expectedFrameId) return
     if (!active.layers.length) return flash(t('layers.empty'))
-
-    const files = api.getFiles()
-    const metadata = fileMetaRef.current
     setDownloadingFrame(true)
     if (active.layers.length > 1) flash(t('layers.preparing'))
     try {
-      const file = await frameDownloadFile(active, elements, async (name, items) => {
-        const image = items[0].type === 'image' ? items[0] : null
-        const source = image && files[image.fileId]
-        if (image && items.length === 1 && canDownloadOriginal(image)) {
-          return namedImage(name, await originalImage(source, metadata[image.fileId]?.assetPath))
-        }
-        if (image && !source?.dataURL) throw new Error(t('imgInfo.unavailable'))
-        const inputs = image ? { [image.fileId]: source } : {}
-        return namedImage(name, await renderElementsBlob(items, inputs, {}, 'png', EXPORT_SCALE))
-      })
+      const file = await frameFile(exportDocument(api), active, elements)
       if (file) {
         download(file)
         flash(t('layers.downloaded'))
@@ -1366,29 +1240,6 @@ function renderPanel(props) {
       setDownloadingFrame(false)
     }
   }
-
-  /**
-   * A format menu closes when the pointer goes anywhere else, or on Escape.
-   * The caret lives inside `.dxc-split`, so its own toggle still works.
-   */
-  useEffect(() => {
-    if (formatMenu === null) return undefined
-    const onPointer = (event) => {
-      const target = event.target
-      if (target instanceof Element && target.closest('.dxc-split') !== null) return
-      setFormatMenu(null)
-    }
-    const onKey = (event) => {
-      if (event.key === 'Escape') setFormatMenu(null)
-    }
-    document.addEventListener('mousedown', onPointer)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onPointer)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [formatMenu])
-
 
   /**
    * Send the selection to the conversation as an image.
@@ -1879,7 +1730,7 @@ function renderPanel(props) {
           const wanted = op.format === 'excalidraw.png' || op.format === 'excalidraw.svg'
             ? op.format
             : (op.embedScene === true ? `excalidraw.${op.format === 'svg' ? 'svg' : 'png'}` : (op.format === 'svg' ? 'svg' : 'png'))
-          await exportCanvas(wanted, op.scale, false)
+          await exportCanvas(wanted, op.scale)
         } else if (op.kind === 'snapshot') {
           const all = api.getSceneElements()
           const requestedIds = new Set()
@@ -2350,134 +2201,11 @@ function renderPanel(props) {
               <MaximizeIcon size={15} />
             </button>
           )}
-        <span className="dxc-split">
-          <button
-            type="button"
-            className="dxc-icon-button"
-            title={t('toolbar.export')}
-            aria-label={t('toolbar.export')}
-            onClick={() => savePicture('png')}
-            disabled={!showCanvas}
-          >
-            <ImageIcon size={15} />
-          </button>
-          <button
-            type="button"
-            className="dxc-caret"
-            title={t('toolbar.exportFormat')}
-            aria-label={t('toolbar.exportFormat')}
-            aria-haspopup="menu"
-            aria-expanded={formatMenu === 'save'}
-            onClick={() => setFormatMenu(current => current === 'save' ? null : 'save')}
-            disabled={!showCanvas}
-          >
-            {CARET}
-          </button>
-          {formatMenu === 'save' && (
-            <div className="dxc-menu" role="menu" aria-label={t('toolbar.exportFormat')}>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); savePicture('png') }}
-              >
-                {t('format.png')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); savePicture('jpg') }}
-              >
-                {t('format.jpg')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); savePicture('excalidraw.png') }}
-              >
-                {t('format.excalidrawPng')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); savePicture('excalidraw.svg') }}
-              >
-                {t('format.excalidrawSvg')}
-              </button>
-            </div>
-          )}
-        </span>
-        <span className="dxc-split">
-          <button
-            type="button"
-            className="dxc-icon-button"
-            title={t('toolbar.download')}
-            aria-label={t('toolbar.download')}
-            onClick={() => void downloadSelection()}
-            disabled={!showCanvas || downloadingFrame}
-          >
-            <DownloadIcon size={15} />
-          </button>
-          <button
-            type="button"
-            className="dxc-caret"
-            title={t('toolbar.downloadFormat')}
-            aria-label={t('toolbar.downloadFormat')}
-            aria-haspopup="menu"
-            aria-expanded={formatMenu === 'download'}
-            onClick={() => setFormatMenu(current => current === 'download' ? null : 'download')}
-            disabled={!showCanvas}
-          >
-            {CARET}
-          </button>
-          {formatMenu === 'download' && (
-            <div className="dxc-menu" role="menu" aria-label={t('toolbar.downloadFormat')}>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); downloadPicture('png') }}
-              >
-                {t('format.png')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); downloadPicture('jpg') }}
-              >
-                {t('format.jpg')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); downloadPicture('excalidraw.png') }}
-              >
-                {t('format.excalidrawPng')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); downloadPicture('excalidraw.svg') }}
-              >
-                {t('format.excalidrawSvg')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="dxc-menu-item"
-                onClick={() => { setFormatMenu(null); downloadPicture('excalidraw') }}
-              >
-                {t('format.excalidrawJson')}
-              </button>
-            </div>
-          )}
-        </span>
+        <button type="button" className="dxc-button dex-launch" aria-haspopup="dialog"
+          disabled={!showCanvas || downloadingFrame}
+          onClick={() => { if (apiRef.current) setExportDoc(exportDocument(apiRef.current)) }}>
+          <DownloadIcon size={15} />{t('toolbar.export')}
+        </button>
         <button
           type="button"
           className="dxc-icon-button"
@@ -2612,6 +2340,10 @@ function renderPanel(props) {
           {assetLibrary}
           <CanvasMinimap apiRef={apiRef} syncRef={minimapSyncRef} />
         </div>
+      )}
+
+      {showCanvas && exportDoc?.key === canvas && (
+        <ExportDialog doc={exportDoc} lang={lang} dark={theme} close={() => setExportDoc(null)} submit={submitExport} />
       )}
 
       {aiSettingsOpen && (

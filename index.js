@@ -1239,11 +1239,15 @@ export async function apply(ctx, config) {
         const format = wanted === 'svg'
           || wanted === 'png'
           || wanted === 'jpg'
+          || wanted === 'webp'
+          || wanted === 'gif'
+          || wanted === 'avif'
+          || wanted === 'zip'
           || wanted === 'excalidraw.png'
           || wanted === 'excalidraw.svg'
           ? wanted
           : undefined
-        if (format === undefined) throw new HttpError(400, 'format must be png, jpg, svg, excalidraw.png or excalidraw.svg')
+        if (format === undefined) throw new HttpError(400, 'unsupported export format')
         const encoded = typeof body.data === 'string' ? body.data : ''
         if (encoded === '') throw new HttpError(400, 'data is empty')
         let bytes = Buffer.from(encoded, 'base64')
