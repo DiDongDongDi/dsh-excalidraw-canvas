@@ -79,6 +79,7 @@ export function computePlaceholderRect({
   aspectRatio = '',
   mode = 'single',
   existingJobs = [],
+  viewport = null,
   gap = DEFAULT_GAP,
   defaultHeight = DEFAULT_SINGLE_HEIGHT,
 } = {}) {
@@ -120,9 +121,27 @@ export function computePlaceholderRect({
   } else if (anchor === 'right' && hasContent) {
     x = sceneBox.x + sceneBox.width + 64
     y = sceneBox.y + sceneBox.height / 2 - height / 2
-  } else if (anchor === 'origin' || !hasContent) {
+  } else if (anchor === 'origin') {
     x = 0
     y = 0
+  } else if (!hasContent) {
+    const vw = Number(viewport?.width ?? 0)
+    const vh = Number(viewport?.height ?? 0)
+    const zoom = Number(viewport?.zoom?.value ?? 1)
+    if (vw > 0 && vh > 0 && Number.isFinite(zoom) && zoom > 0) {
+      const scrollX = Number(viewport?.scrollX ?? 0)
+      const scrollY = Number(viewport?.scrollY ?? 0)
+      // Reserve ~56px for Excalidraw's floating top toolbar so the placeholder
+      // and finished image land centered in the unobstructed canvas area.
+      const topInset = Math.min(56, vh * 0.12)
+      const centerSceneX = -scrollX + vw / (2 * zoom)
+      const centerSceneY = -scrollY + (vh + topInset) / (2 * zoom)
+      x = centerSceneX - width / 2
+      y = centerSceneY - height / 2
+    } else {
+      x = 0
+      y = 0
+    }
   } else {
     x = sceneBox.x + sceneBox.width / 2 - width / 2
     y = sceneBox.y + sceneBox.height + 64

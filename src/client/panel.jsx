@@ -1632,6 +1632,7 @@ function renderPanel(props) {
       aspectRatio: descriptor.aspectRatio ?? '',
       mode,
       existingJobs: activeForCanvas,
+      viewport: api?.getAppState?.() ?? null,
     })
 
     const jobId = `cjob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -2669,6 +2670,7 @@ function renderPanel(props) {
             apiRef={apiRef}
             jobs={visibleGenerationJobs}
             t={t}
+            dark={theme}
             onCancel={cancelGenerationJob}
             onRetry={retryGenerationJob}
             onDismiss={dismissGenerationJob}

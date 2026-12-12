@@ -709,9 +709,9 @@ export const PANEL_CSS = `
   border-radius: 999px;
   font-size: 10px;
   font-weight: 500;
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 85%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 85%, transparent);
-  color: var(--dsw-alias-label-secondary);
+  border: 1px solid var(--dxc-gen-border, var(--dsw-alias-border-l2));
+  background: var(--dxc-gen-surface-2, var(--dsw-alias-bg-layer-2));
+  color: var(--dxc-gen-text-muted, var(--dsw-alias-label-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1098,20 +1098,33 @@ export const PANEL_CSS = `
 .dxc-gen-overlay {
   position: absolute;
   inset: 0;
-  z-index: 12;
+  /* Sit above Excalidraw's drawing canvases (z-index 1..2) and strictly below its UI layer (z-index 4). */
+  z-index: 3;
   pointer-events: none;
   overflow: hidden;
+  --dxc-gen-surface: #f8f9fc;
+  --dxc-gen-surface-2: #eef0f6;
+  --dxc-gen-border: rgba(15, 23, 42, 0.14);
+  --dxc-gen-text: #1e293b;
+  --dxc-gen-text-muted: #64748b;
+}
+.dxc-gen-overlay--dark {
+  --dxc-gen-surface: #232329;
+  --dxc-gen-surface-2: #2d2d36;
+  --dxc-gen-border: rgba(255, 255, 255, 0.14);
+  --dxc-gen-text: #f1f5f9;
+  --dxc-gen-text-muted: #94a3b8;
 }
 .dxc-gen-card {
   position: absolute;
   box-sizing: border-box;
   border-radius: 10px;
-  border: 1.5px dashed color-mix(in srgb, var(--color-primary, #6965db) 65%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--color-primary, #6965db) 60%, transparent);
   background: linear-gradient(
     110deg,
-    color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent) 25%,
-    color-mix(in srgb, var(--color-primary, #6965db) 14%, var(--dsw-alias-bg-layer-1)) 50%,
-    color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent) 75%
+    color-mix(in srgb, var(--dxc-gen-surface) 90%, transparent) 25%,
+    color-mix(in srgb, var(--color-primary, #6965db) 12%, var(--dxc-gen-surface)) 50%,
+    color-mix(in srgb, var(--dxc-gen-surface) 90%, transparent) 75%
   );
   background-size: 260% 100%;
   animation: dxc-gen-shimmer 2.4s linear infinite;
@@ -1121,10 +1134,10 @@ export const PANEL_CSS = `
   justify-content: center;
   padding: 12px;
   overflow: hidden;
-  box-shadow: 0 4px 18px rgb(0 0 0 / 10%);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 8%);
 }
 .dxc-gen-card--replace {
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 62%, transparent);
+  background: color-mix(in srgb, var(--dxc-gen-surface) 64%, transparent);
   animation: none;
   backdrop-filter: blur(5px);
 }
@@ -1132,7 +1145,7 @@ export const PANEL_CSS = `
   animation: none;
   border-style: solid;
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e03131) 70%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, var(--dsw-alias-state-error-primary, #e03131) 8%);
+  background: color-mix(in srgb, var(--dxc-gen-surface) 92%, var(--dsw-alias-state-error-primary, #e03131) 8%);
 }
 .dxc-gen-card--compact {
   padding: 4px;
@@ -1162,9 +1175,9 @@ export const PANEL_CSS = `
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 88%, transparent);
-  border: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dxc-gen-text);
+  background: color-mix(in srgb, var(--dxc-gen-surface-2) 92%, transparent);
+  border: 1px solid var(--dxc-gen-border);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1178,7 +1191,7 @@ export const PANEL_CSS = `
   margin: 0;
   font-size: 11px;
   line-height: 1.35;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dxc-gen-text-muted);
   max-width: 240px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1201,7 +1214,7 @@ export const PANEL_CSS = `
 .dxc-gen-timer {
   font-size: 10px;
   font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  color: var(--dxc-gen-text-muted);
 }
 .dxc-gen-close {
   position: absolute;
@@ -1210,10 +1223,10 @@ export const PANEL_CSS = `
   width: 22px;
   height: 22px;
   padding: 0;
-  border: 1px solid var(--dsw-alias-border-l1);
+  border: 1px solid var(--dxc-gen-border);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, transparent);
-  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dxc-gen-surface) 94%, transparent);
+  color: var(--dxc-gen-text-muted);
   font-size: 14px;
   line-height: 1;
   display: inline-flex;
@@ -1223,8 +1236,8 @@ export const PANEL_CSS = `
   pointer-events: auto;
 }
 .dxc-gen-close:hover {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dxc-gen-text);
+  background: var(--dxc-gen-surface-2);
 }
 .dxc-gen-actions {
   display: inline-flex;

@@ -44,7 +44,7 @@ function modeBadgeText(job, t) {
  * @param props - `{ apiRef, jobs, t, onCancel, onRetry, onDismiss }`.
  */
 export function GenerationOverlay(props) {
-  const { apiRef, jobs, t, onCancel, onRetry, onDismiss } = props
+  const { apiRef, jobs, t, dark = false, onCancel, onRetry, onDismiss } = props
   const [rects, setRects] = useState({})
   const [now, setNow] = useState(() => Date.now())
   const sigRef = useRef('')
@@ -73,13 +73,16 @@ export function GenerationOverlay(props) {
       if (job.status !== 'running' || seenFocusRef.current.has(job.id)) continue
       seenFocusRef.current.add(job.id)
       const proj = projectJobToViewport(job, elements, appState)
-      if (!proj.visible && job.rect) {
+      const vw = Number(appState.width ?? 0)
+      const vh = Number(appState.height ?? 0)
+      const clippedOrHidden = !proj.visible
+        || (vw > 0 && vh > 0 && (proj.top < 64 || proj.left < 12 || proj.top + proj.height > vh - 12 || proj.left + proj.width > vw - 12))
+      if (clippedOrHidden && job.rect) {
         const zoom = Number(appState.zoom?.value ?? 1)
-        const vw = Number(appState.width ?? 0)
-        const vh = Number(appState.height ?? 0)
         if (zoom > 0 && vw > 0 && vh > 0) {
+          const topInset = Math.min(56, vh * 0.12)
           const nextScrollX = vw / (2 * zoom) - (job.rect.x + job.rect.width / 2)
-          const nextScrollY = vh / (2 * zoom) - (job.rect.y + job.rect.height / 2)
+          const nextScrollY = (vh + topInset) / (2 * zoom) - (job.rect.y + job.rect.height / 2)
           api.updateScene?.({
             appState: { scrollX: nextScrollX, scrollY: nextScrollY },
             captureUpdate: CaptureUpdateAction.NEVER,
@@ -136,7 +139,7 @@ export function GenerationOverlay(props) {
   if (jobs.length === 0) return null
 
   return (
-    <div className="dxc-gen-overlay" aria-live="polite">
+    <div className={`dxc-gen-overlay ${dark ? 'dxc-gen-overlay--dark' : 'dxc-gen-overlay--light'}`} aria-live="polite">
       {jobs.map((job) => {
         const box = rects[job.id]
         if (!box || !box.visible) return null

@@ -43,7 +43,7 @@ test('computePlaceholderRect aligns beside, replace, below, and staggers concurr
   assert.equal(beside2.x, beside1.x + beside1.width + 44)
   assert.equal(beside2.y, 80)
 
-  // 4. Empty canvas places at (0, 0) using requested aspect ratio
+  // 4. Empty canvas without viewport falls back to (0, 0) using requested aspect ratio
   const fresh = computePlaceholderRect({
     elements: [],
     anchor: 'below',
@@ -54,6 +54,19 @@ test('computePlaceholderRect aligns beside, replace, below, and staggers concurr
   assert.equal(fresh.y, 0)
   assert.equal(fresh.height, 420)
   assert.equal(Math.round(fresh.width), Math.round(420 * (16 / 9)))
+
+  // 5. Empty canvas WITH browser viewport centers the placeholder below the top toolbar
+  const centered = computePlaceholderRect({
+    elements: [],
+    anchor: 'below',
+    aspectRatio: '1:1',
+    mode: 'single',
+    viewport: { width: 1200, height: 800, scrollX: 0, scrollY: 0, zoom: { value: 1 } },
+  })
+  assert.equal(centered.width, 420)
+  assert.equal(centered.height, 420)
+  assert.equal(centered.x, 390)
+  assert.equal(centered.y, 218)
 })
 
 test('projectJobToViewport tracks live dragged replace target and switches to compact mode when zoomed out', () => {
