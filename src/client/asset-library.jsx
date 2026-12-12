@@ -8,9 +8,10 @@ function Tool({ label, children, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}>{children}</button>
 }
 
-function Thumbnail({ item, session, large }) {
+function Thumbnail({ item, session, large, onMeasure }) {
   const ref = useRef(null)
   const [url, setUrl] = useState('')
+  const size = useRef(item.size)
   useEffect(() => {
     if (!item.scene) return
     let disposed = false
@@ -20,6 +21,7 @@ function Thumbnail({ item, session, large }) {
       observer.disconnect()
       loadAsset(item, session).then(payload => imageBlob(payload, !large)).then(blob => {
         if (!disposed) {
+          size.current = blob.size
           current = URL.createObjectURL(blob)
           setUrl(current)
         }
@@ -34,7 +36,8 @@ function Thumbnail({ item, session, large }) {
   }, [item.id, session, large])
   const src = item.scene ? url : canvasApi.libraryFile(item.id, session)
   return <span ref={ref} className="dal-thumb">
-    {src && src !== 'error' ? <img src={src} draggable={false} loading="lazy" alt={item.name} /> : src ? '!' : '…'}
+    {src && src !== 'error' ? <img src={src} draggable={false} loading="lazy" alt={item.name}
+      onLoad={event => onMeasure?.({ width: event.target.naturalWidth, height: event.target.naturalHeight, size: size.current })} /> : src ? '!' : '…'}
   </span>
 }
 
@@ -98,6 +101,8 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
   const [busy, setBusy] = useState(false)
+  const [measured, measure] = useState(null)
+  const [menu, setMenu] = useState(null)
   const [newName, setNewName] = useState(null)
   const [confirm, setConfirm] = useState(null)
   const fileInput = useRef(null)
@@ -109,6 +114,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
     try {
       const result = await canvasApi.library(session, scan)
       if (serial !== request.current) return
+      if (scan) setError('')
       setItems(result.items)
       if (scan) setWarning(result.warnings.join(', '))
     } catch (err) {
@@ -123,9 +129,18 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   useEffect(() => {
     if (open && status === 'saved') void refresh()
   }, [status])
+  useEffect(() => {
+    if (selectionSaved > 0) {
+      resetView()
+      setFilter('all')
+      setScope(false)
+      setSearch('')
+    }
+  }, [selectionSaved])
   const current = items.find(item => item.id === detail)
   useEffect(() => {
     let active = true
+    measure(null)
     setLayers(null)
     if (current?.layers) loadAsset(current, session).then(scene => {
       if (active) setLayers(scene)
@@ -134,6 +149,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   }, [detail, session])
 
   function resetView() {
+    setMenu(null)
     setDetail(null)
     setNewName(null)
     select(null)
@@ -144,6 +160,39 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   function close() {
     resetView()
     setOpen(false)
+    focusCanvas()
+  }
+
+  function focusCanvas() {
+    // Excalidraw listens for undo and editing shortcuts on its own container.
+    canvasRef.current?.querySelector('.excalidraw')?.focus({ preventScroll: true })
+  }
+
+  async function actOnItem(action, item) {
+    const { id, name } = item
+    if (action === 'upload') {
+      return canvasApi.changeLibrary(session, { action, name, dataURL: await dataUrl(item) })
+    }
+    if (action === 'remove') return canvasApi.changeLibrary(session, { action, id })
+    if (action === 'favorite' || action === 'rename') {
+      const patch = action === 'favorite' ? { favorite: !item.favorite } : { name: newName.trim() }
+      await canvasApi.changeLibrary(session, { action: 'update', id, ...patch })
+      setNewName(null)
+      return
+    }
+    if (action === 'copy') return navigator.clipboard.writeText(item.prompt)
+    const payload = await loadAsset(item, session)
+    if (action === 'canvas') return placement(item, payload)
+    const blob = await imageBlob(payload)
+    if (action === 'again') {
+      const url = await dataUrl(blob)
+      regenerate({ name, dataBase64: url.split(',')[1], mimeType: blob.type })
+      close()
+      return
+    }
+    const file = namedImage(name, blob)
+    if (action === 'download') return download(file)
+    return file
   }
 
   async function perform(action, list, point) {
@@ -158,32 +207,10 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
     try {
       for (const item of list) {
         try {
-          const { id, name } = item
-          if (action === 'upload') {
-            await canvasApi.changeLibrary(session, { action, name, dataURL: await dataUrl(item) })
-          } else if (action === 'remove') {
-            await canvasApi.changeLibrary(session, { action, id })
-          } else if (action === 'favorite' || action === 'rename') {
-            const patch = action === 'favorite' ? { favorite: !item.favorite } : { name: newName.trim() }
-            if (action === 'rename' && !patch.name) continue
-            await canvasApi.changeLibrary(session, { action: 'update', id, ...patch })
-            setNewName(null)
-          } else if (action === 'copy') {
-            await navigator.clipboard.writeText(item.prompt)
-          } else {
-            const payload = await loadAsset(item, session)
-            if (action === 'canvas') parts.push(await placement(item, payload))
-            else {
-              const blob = await imageBlob(payload)
-              if (action === 'again') {
-                const url = await dataUrl(blob)
-                regenerate({ name, dataBase64: url.split(',')[1], mimeType: blob.type })
-                close()
-              } else if (action === 'download') download(namedImage(name, blob))
-              else files.push(namedImage(name, blob))
-            }
-          }
-          successes.push(id)
+          const result = await actOnItem(action, item)
+          if (action === 'canvas') parts.push(result)
+          if (action === 'chat') files.push(result)
+          successes.push(item.id)
         } catch (err) {
           failures.push(item.name + ' · ' + err.message)
         }
@@ -191,6 +218,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
       if (parts.length) {
         if (!api || apiRef.current !== api || readOnly || api.getAppState().viewModeEnabled) throw new Error(tr('readonly'))
         placeAssets(api, parts, point)
+        focusCanvas()
       }
       if (files.length) await send(files)
       if (action === 'remove') { setDetail(null); setNewName(null) }
@@ -224,7 +252,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   function actions(item) {
     return <div className="dal-row">
       {controls([item])}{favorite(item)}
-      <Tool label={tr('more')} onClick={() => setDetail(item.id)}>•••</Tool>
+      <Tool label={tr('more')} aria-expanded={menu === item.id} onClick={() => setMenu(menu === item.id ? null : item.id)}>•••</Tool>
     </div>
   }
   function drop(event) {
@@ -241,10 +269,12 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
     <button type="button" className="dal-launch" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
       <LayersIcon />{tr('button')}
     </button>
-    {open && <section aria-label={tr('title')} className="dal-panel" onDrop={drop} onDragOver={drop} onDragEnter={drop}
+    {open && <section onClick={e => {
+      if (!e.target.closest('[aria-expanded]')) setMenu(null)
+    }} aria-label={tr('title')} className="dal-panel" onDrop={drop} onDragOver={drop} onDragEnter={drop}
       onKeyDown={event => {
         event.stopPropagation()
-        if (event.key === 'Escape') confirm ? setConfirm(null) : detail || selected ? resetView() : close()
+        if (event.key === 'Escape') menu ? setMenu(null) : confirm ? setConfirm(null) : detail || selected ? resetView() : close()
       }}>
       <div className="dal-row dal-head">
         {current && <Tool label={tr('back')} onClick={resetView}>←</Tool>}
@@ -267,9 +297,9 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
         <div className="dal-row"><button onClick={() => setConfirm(null)}>{t('prompt.cancel')}</button>
           <button className="dal-danger" onClick={() => { void perform('remove', confirm); setConfirm(null) }}>{tr('remove')}</button></div>
       </div> : current ? <div className="dal-detail">
-        <div draggable onDragStart={e => performDrag(e, current)}><Thumbnail key={current.id} item={current} session={session} large /></div>
+        <div draggable onDragStart={e => performDrag(e, current)}><Thumbnail key={current.id} item={current} session={session} large onMeasure={measure} /></div>
         <div className="dal-row">{controls([current])}{favorite(current)}
-          <button onClick={() => perform('again', [current])}><SparklesIcon size={14}/>{tr('again')}</button></div>
+          <button disabled={readOnly} onClick={() => perform('again', [current])}><SparklesIcon size={14}/>{tr('again')}</button></div>
         {newName === null ? <strong>{current.name}</strong> : <form className="dal-row" onSubmit={event => {
           event.preventDefault()
           void perform('rename', [current])
@@ -278,9 +308,9 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
           <button disabled={!newName.trim()}>{tr('rename')}</button>
           <button type="button" onClick={() => setNewName(null)}>{t('prompt.cancel')}</button>
         </form>}
-        <small>{[current.width && current.width + ' × ' + current.height,
-          current.scene ? 'PNG' : current.mimeType.slice(6).toUpperCase(), Math.ceil(current.size / 1024) + ' KB',
-          current.degraded && tr('degraded')].filter(Boolean).join(' · ')}</small>
+        {measured && <small>{[measured.width + ' × ' + measured.height,
+          current.scene ? 'PNG' : current.mimeType.slice(6).toUpperCase(), Math.ceil(measured.size / 1024) + ' KB',
+          current.degraded && tr('degraded')].filter(Boolean).join(' · ')}</small>}
         {current.generated && <small>{new Date(current.generated).toLocaleString()}</small>}
         {current.model && <span>{current.model}</span>}
         {current.prompt && <div className="dal-prompt">{current.prompt}
@@ -319,6 +349,12 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
               {item.layers && <small><LayersIcon size={12}/>{item.layers}</small>}
             </button>
             {!selected && actions(item)}
+            {!selected && menu === item.id && <div className="dal-more">
+              <button onClick={() => { setDetail(item.id); setNewName(item.name) }}>{tr('rename')}</button>
+              {item.prompt && <button onClick={() => setDetail(item.id)}>{tr('viewPrompt')}</button>}
+              {item.prompt && <button onClick={() => perform('copy', [item])}>{tr('copy')}</button>}
+              <button className="dal-danger" onClick={() => setConfirm([item])}>{tr('remove')}</button>
+            </div>}
           </article>)}
           {!filtered.length && <div className="dal-empty"><ImageIcon size={32}/>{tr(items.length ? 'noResults' : 'empty')}</div>}
         </div>

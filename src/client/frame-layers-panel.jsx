@@ -175,7 +175,10 @@ export function FrameLayersPanel(props) {
       const params = new URLSearchParams({ ref: assetRef })
       if (typeof sessionId === 'string' && sessionId !== '') params.set('session', sessionId)
       if (typeof target?.path === 'string' && target.path !== '') params.set('path', target.path)
-      const res = await fetch(`plugins/dsh-excalidraw-canvas/api/asset-file?${params.toString()}`)
+      const inline = current.frame.svgSource.dataURL
+      const res = await fetch(typeof inline === 'string' && inline.startsWith('data:image/svg+xml;base64,')
+        ? inline
+        : `plugins/dsh-excalidraw-canvas/api/asset-file?${params.toString()}`)
       if (!res.ok) return
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)

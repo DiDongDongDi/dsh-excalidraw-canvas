@@ -16,6 +16,29 @@ async function atomicWrite(path, bytes) {
   await rename(temp, path)
 }
 
+function markUsed(item, source) {
+  if (item && !item.canvases.includes(source)) item.canvases.push(source)
+}
+
+function compositionId(group, scene) {
+  const first = group.members[0]
+  if (first.customData.dshImage.composition) return hashImageBytes('composition:' + group.key)
+  const layers = group.members.map(el => {
+    const file = scene.files?.[el.fileId]
+    const content = file?.originalAssetPath || file?.assetPath || (file?.dataURL && hashImageBytes(file.dataURL))
+    return [content, el.text, el.fontSize, el.fontFamily, el.strokeColor, el.x - first.x, el.y - first.y,
+      el.width, el.height, el.angle, el.opacity]
+  })
+  return hashImageBytes(JSON.stringify([group.frame?.customData?.dshSvgSource?.assetPath, layers]))
+}
+
+function compositionPrompt(members) {
+  const first = members[0].customData.dshImage
+  if (typeof first.compositionPrompt === 'string') return first.compositionPrompt
+  return typeof first.prompt === 'string' && members.every(el => el.customData.dshImage.prompt === first.prompt)
+    ? first.prompt : undefined
+}
+
 function title(value) {
   return typeof value === 'string' ? value.trim().slice(0, 180) : ''
 }
@@ -90,11 +113,14 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
   }
 
   async function store(state, buffer, meta, id = hashImageBytes(buffer)) {
-    if (state.items[id]) return state.items[id]
+    const existing = state.items[id]
+    if (existing && (!existing.degraded || meta.degraded)) return existing
     const info = meta.scene ? { mimeType: 'application/json' } : inspect(buffer)
     if (!info) fail(400, 'Unsupported image')
     await atomicWrite(blob(id), buffer)
-    const item = { id, ...info, size: buffer.length, created: Date.now(), canvases: [], ...meta }
+    const item = existing
+      ? { ...existing, ...info, size: buffer.length, degraded: false }
+      : { id, ...info, size: buffer.length, created: Date.now(), canvases: [], ...meta }
     state.items[id] = item
     return item
   }
@@ -103,9 +129,9 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
     const seen = new Set()
     let missing = false
     for (const group of compositions(scene.elements ?? [])) {
-      const { members, key, frame } = group
+      const { members, frame } = group
       const prov = members[0].customData.dshImage
-      const id = hashImageBytes('composition:' + key)
+      const id = compositionId(group, scene)
       if (!state.items[id] && !state.removed[id]) {
         const payload = await layeredScene(group, scene, folder)
         if (!payload) {
@@ -115,31 +141,33 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
         await store(state, Buffer.from(JSON.stringify(payload)), {
           scene: true, layers: members.length, kind: 'ai', source, canvases: [source],
           name: title(frame?.name) || basename(source), model: title(prov.model),
-          prompt: title(prov.prompt), generated: title(prov.createdAt),
+          prompt: compositionPrompt(members), generated: title(prov.createdAt),
           created: Date.parse(prov.createdAt) || Date.now(),
         }, id)
       }
-      const item = state.items[id]
-      if (item && !item.canvases.includes(source)) item.canvases.push(source)
+      markUsed(state.items[id], source)
       for (const el of members) seen.add(el.fileId)
     }
     for (const element of scene?.elements ?? []) {
       if (element.isDeleted) continue
       const linked = element.customData?.libraryId
       if (linked && (Object.hasOwn(state.items, linked) || state.removed[linked])) {
-        const item = state.items[linked]
-        if (item && !item.canvases.includes(source)) item.canvases.push(source)
+        markUsed(state.items[linked], source)
         continue
       }
       if (element.type !== 'image' || element.customData?.dshImage?.role === 'preview') continue
       const entry = scene.files?.[element.fileId]
-      if (!entry || seen.has(element.fileId)) continue
+      if (seen.has(element.fileId)) continue
+      if (!entry) {
+        missing = true
+        continue
+      }
       seen.add(element.fileId)
       const data = element.customData ?? {}
       const ref = entry.originalAssetPath || entry.assetPath
       const known = ref?.match(/(?:^|\/)([a-f0-9]{20})\.[a-z]+$/)?.[1]
       let item = state.items[known]
-      if (!item) {
+      if (!item || item.degraded) {
         if (state.removed[known]) continue
         const original = ref && await readSidecarAsset(folder, ref)
         const image = original || parseDataUrl(entry.dataURL) || (entry.assetPath && await readSidecarAsset(folder, entry.assetPath))
@@ -147,15 +175,17 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
           missing = true
           continue
         }
-        const id = hashImageBytes(image.buffer)
+        const degraded = !!entry.originalAssetPath && !original
+        if (degraded) missing = true
+        const id = degraded && known ? known : hashImageBytes(image.buffer)
         if (state.removed[id]) continue
         item = await store(state, image.buffer, {
           name: title(data.dshImage?.prompt) || basename(source) + ' · ' + id.slice(0, 6),
           kind: 'import', source, created: Number(entry.created) || Date.now(),
-          degraded: !!entry.originalAssetPath && !original,
-        })
+          degraded,
+        }, id)
       }
-      if (!item.canvases.includes(source)) item.canvases.push(source)
+      markUsed(item, source)
       const prov = data.dshImage
       if (prov?.model || prov?.backend || prov?.prompt) {
         item.kind = 'ai'
@@ -200,6 +230,7 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
     return change(async state => {
       const complete = await capture(state, scene, source, folder)
       if (complete) state.scanned[source] = rev
+      else delete state.scanned[source]
       return complete
     })
   }
@@ -235,6 +266,12 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
         if (!Array.isArray(elements) || !elements.length) fail(400, 'Empty selection')
         const files = Object.create(null)
         for (const el of elements) {
+          const svg = el.type === 'frame' && el.customData?.dshSvgSource
+          if (svg && !svg.dataURL) {
+            const original = await readSidecarAsset(request.folder, svg.assetPath || svg.filename)
+            if (!original || original.mimeType !== 'image/svg+xml') fail(400, 'Missing SVG source')
+            svg.dataURL = toDataUrl(original.buffer, original.mimeType)
+          }
           if (el.type !== 'image') continue
           const file = request.scene.files?.[el.fileId]
           const image = parseDataUrl(file?.dataURL)

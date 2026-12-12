@@ -19,6 +19,14 @@ agent: excalidraw_add_images([shot-1.png, shot-2.png])  →  a row, equal gaps
 agent: excalidraw_edit(rename "auth" to "Auth service")
 ```
 
+## My assets
+
+Open **Assets** below the built-in library in the upper right. Generated, edited and imported images are collected automatically. Use **Save to assets** on a selection to keep an editable diagram. Drop files onto the panel to add them without changing the drawing.
+
+Drag an asset to a canvas or the chat input, or use its quick actions. Chat attachments stay in the draft. In the standalone canvas, **Add to chat** returns to the current conversation. Open the canvas in the conversation sidebar to see both drop targets at once.
+
+The library keeps independent local copies under `$DSH_HOME/excalidraw-canvas/libraries`, separated by workspace path. This uses additional disk space. Removing the last canvas placement leaves the asset available. Deleting a library item leaves existing canvas copies intact.
+
 ## Install
 
 Requires DeepSeek Harness **0.2.2-rc.5** (declared as `engines.dsh`) and Node

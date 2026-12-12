@@ -2363,6 +2363,16 @@ function renderPanel(props) {
 
   const showCanvas = phase === 'ready' && scene !== null
   const visibleGenerationJobs = mergeHostAndLocalJobs(localJobs, hostJobs, currentKey)
+  const assetLibrary = (
+    <AssetLibrary
+      key={sessionId ?? 'root'} selectionSaved={selectionSaved} t={t} session={sessionId} dark={theme} apiRef={apiRef} canvasRef={canvasBoxRef}
+      readOnly={!showCanvas || claim !== 'free'} status={status} open={libraryOpen} setOpen={setLibraryOpen}
+      source={target?.path ?? options.find(entry => entry.name === currentLabel)?.path}
+      paths={options.map(entry => entry.path)} send={sendAssets}
+      jump={path => { void flush().then(ok => { if (ok) setTarget({ path }) }) }}
+      regenerate={reference => setAiPopover({ mode: 'single', reference })}
+    />
+  )
 
   return (
     <div
@@ -2735,14 +2745,7 @@ function renderPanel(props) {
               }
             }}
           />
-          <AssetLibrary
-            key={sessionId ?? 'root'} selectionSaved={selectionSaved} t={t} session={sessionId} dark={theme} apiRef={apiRef} canvasRef={canvasBoxRef}
-            readOnly={claim !== 'free'} status={status} open={libraryOpen} setOpen={setLibraryOpen}
-            source={target?.path ?? options.find(entry => entry.name === currentLabel)?.path}
-            paths={options.map(entry => entry.path)} send={sendAssets}
-            jump={path => { void flush().then(ok => { if (ok) setTarget({ path }) }) }}
-            regenerate={reference => setAiPopover({ mode: 'single', reference })}
-          />
+          {assetLibrary}
           <CanvasMinimap apiRef={apiRef} />
         </div>
       )}
@@ -2757,6 +2760,7 @@ function renderPanel(props) {
 
       {phase === 'empty' && (
         <div className="dxc-empty">
+          {assetLibrary}
           <CanvasIcon size={28} />
           <strong>{t('empty.title')}</strong>
           <span>{t('empty.body')}</span>

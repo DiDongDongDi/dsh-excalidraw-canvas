@@ -819,14 +819,19 @@ export async function apply(ctx, config) {
     handler: async (request, response) => {
       try {
         const params = new URL(request.url, 'http://localhost').searchParams
-        const root = resolve(workspaceOf(ctx, config, params.get('session')).root)
+        const session = params.get('session')
+        const workspace = workspaceOf(ctx, config, session)
+        if (session && workspace.source !== 'session') throw new HttpError(409, 'Workspace unavailable')
+        const root = resolve(workspace.root)
         const id = params.get('id')
         const input = request.method === 'GET'
           ? { action: id ? 'file' : 'list', id, scan: params.has('scan') }
           : request.method === 'POST' ? await readBody(request) : null
         if (!input) throw new HttpError(405, 'GET or POST required')
         if (input.action === 'selection') {
-          input.source = identityOf({ ...requestOf(input.target), session: params.get('session') }).path
+          const target = identityOf({ ...requestOf(input.target), session })
+          input.source = target.path
+          input.folder = dirname(target.file)
         }
         const result = await libraryFor(root).execute(input)
         if (result.bytes) {
@@ -846,6 +851,7 @@ export async function apply(ctx, config) {
   // A failed library update must not turn a successful canvas save into a conflict.
   // A later scan retries documents whose revisions have not been indexed.
   const collectAssets = async (identity, scene, rev) => {
+    if (identity.session && identity.workspace?.source !== 'session') return
     if (!scene?.elements?.some(el => !el.isDeleted && (el.type === 'image' || el.customData?.libraryId || el.customData?.dshSvgSource))) return
     try {
       await libraryFor(identity.root).record(scene, identity.path, dirname(identity.file), rev)
@@ -1785,7 +1791,7 @@ export async function apply(ctx, config) {
       const prov = metadataList[index]?.provenance
       if (!prov || typeof prov !== 'object') return undefined
       const cleaned = {}
-      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt', 'composition']) {
+      for (const key of ['prompt', 'profile', 'backend', 'model', 'layerId', 'role', 'z', 'sourceRef', 'createdAt', 'composition', 'compositionPrompt']) {
         if (prov[key] !== undefined && prov[key] !== null && prov[key] !== '') cleaned[key] = prov[key]
       }
       if (cleaned.createdAt === undefined) cleaned.createdAt = new Date().toISOString()
@@ -3817,7 +3823,7 @@ export async function apply(ctx, config) {
       })
       generatedSizes.push(dims)
       const provenance = {
-        ...(composition ? { composition } : {}),
+        ...(composition ? { composition, compositionPrompt: args.prompt } : {}),
         prompt: item.prompt ?? item.description,
         ...(resolvedBackend?.profile ? { profile: resolvedBackend.profile } : {}),
         backend: outcome.provider ?? backend.provider,

@@ -8,6 +8,9 @@ export const LIBRARY_CSS = `
   color-scheme:dark;--paper:#202026;--surface:#2d2d36;--line:#40404c;--ink:#ededf4;
   --soft:#b1b1c0;--brand:#c2bfff;--tint:#403e6a;--danger:#ff929a;
 }
+.dxc-empty .dal { text-align:left }
+.dxc-empty .dal-launch { top:16px }
+.dxc-empty .dal-panel { top:60px }
 .dal * { box-sizing:border-box }
 .dal button,.dal select,.dal input { color:inherit;background:transparent;border:0;border-radius:6px;font:inherit }
 .dal button { cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:5px 7px;min-height:28px }
@@ -57,6 +60,7 @@ export const LIBRARY_CSS = `
 .dal .dal-danger,.dal [role=alert] { color:var(--danger) }
 .dal [role=alert],.dal-panel > small { overflow-wrap:anywhere;max-height:70px;overflow:auto }
 .dal-empty { grid-column:1/-1;display:flex;align-items:center;gap:12px;flex-direction:column;color:var(--soft);margin-top:40px }
+.dal-more { position:absolute;right:5px;bottom:5px;max-height:calc(100% - 10px);overflow:auto;display:grid;background:var(--paper);border:1px solid var(--line);box-shadow:0 3px 12px #0002;border-radius:8px;padding:3px }
 .dal-confirm { padding:12px }
 .dal-confirm .dal-row { justify-content:flex-end }
 .dal-batch { border-top:1px solid var(--line);padding-top:8px }

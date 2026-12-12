@@ -136,3 +136,65 @@ test('historical Layer Frames group composite copies without hiding unrelated im
   assert.deepEqual(asset.elements.map(e => e.id), ['e','b'])
   assert.equal(asset.files.top.dataURL, scene.files.top.dataURL)
 })
+
+test('expired session cannot delete from the default workspace', async t => {
+  const { call } = await setup(t)
+  const { id } = (await call('library', { action: 'upload', dataURL })).json
+  const res = await call('library?session=expired', { action: 'remove', id })
+  assert.equal(res.status, 409)
+  assert.equal((await call('library')).json.items.length, 1)
+})
+
+test('unrelated frames may share an id without sharing a composition or a guessed prompt', async t => {
+  const { call } = await setup(t)
+  for (const name of ['one', 'two']) {
+    const scene = canvas({ layerId: 'L1', prompt: 'a plate' })
+    scene.elements[0].frameId = 'frame'
+    scene.elements.push(
+      { id: 'caption', frameId: 'frame', type: 'text', text: name, customData: { dshImage: { layerId: 'L2', prompt: 'caption' } } },
+      { id: 'frame', type: 'frame', name },
+    )
+    await call('save', { name, scene })
+  }
+  const { items } = (await call('library')).json
+  assert.equal(items.length, 2)
+  assert.ok(items.every(item => !item.prompt))
+})
+
+test('a missing original is retried even when a display copy was available', async t => {
+  const { call, root } = await setup(t)
+  const original = Buffer.concat([blankPng(), Buffer.alloc(64)])
+  const scene = canvas(undefined, toDataUrl(original))
+  scene.files.img.displayDataURL = dataURL
+  scene.files.img.displayMimeType = 'image/png'
+  await call('save', { name: 'example', scene })
+  const saved = (await call('scene?name=example')).json.scene.files.img
+  const file = join(root, 'excalidraw', saved.originalAssetPath)
+  await unlink(file)
+  const oldHome = process.env.DSH_HOME
+  process.env.DSH_HOME = join(root, 'fresh')
+  try {
+    const [copy] = (await call('library?scan=1')).json.items
+    assert.equal(copy.degraded, true)
+    await writeFile(file, original)
+    const { items } = (await call('library?scan=1')).json
+    assert.equal(items.length, 1)
+    assert.deepEqual((await call('library?id=' + items[0].id)).raw, original)
+  } finally {
+    process.env.DSH_HOME = oldHome
+  }
+})
+
+test('a manually saved SVG frame keeps the original after its source disappears', async t => {
+  const { call, root } = await setup(t)
+  const scene = canvas()
+  await call('save', { name: 'source', scene })
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>Title</text></svg>'
+  const path = join(root, 'excalidraw', '.excalidraw-assets', 'poster.svg')
+  await writeFile(path, svg)
+  scene.elements.push({ id: 'frame', type: 'frame', customData: { dshSvgSource: { assetPath: 'poster.svg' } } })
+  const { id } = (await call('library', { action: 'selection', scene, target: { name: 'source' } })).json
+  await unlink(path)
+  const saved = (await call('library?id=' + id)).json
+  assert.equal(saved.elements[1].customData.dshSvgSource.dataURL, toDataUrl(Buffer.from(svg), 'image/svg+xml'))
+})

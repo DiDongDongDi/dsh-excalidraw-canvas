@@ -130,6 +130,10 @@ if (input.prompt.includes('LINE_MODE')) {
       }, {})
       assert.equal(res.applied, true, res.summary)
 
+      const library = await callRoute(routes, '/plugins/dsh-excalidraw-canvas/api/library', { method: 'GET' })
+      assert.equal(library.body.items.length, 1)
+      assert.equal(library.body.items[0].prompt, trickyPrompt)
+
       const received = JSON.parse(await readFile(probeLog, 'utf8'))
       assert.equal(received.prompt, trickyPrompt)
       assert.equal(received.aspectRatio, '16:9')

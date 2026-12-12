@@ -270,6 +270,7 @@ export const PANEL_CSS = `
   border-color: var(--dsw-alias-border-strong);
 }
 .dxc-empty {
+  position: relative;
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -280,12 +281,12 @@ export const PANEL_CSS = `
   text-align: center;
   color: var(--dsw-alias-label-secondary);
 }
-.dxc-empty strong {
+.dxc-empty > strong {
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   font-weight: 600;
 }
-.dxc-empty span {
+.dxc-empty > span {
   max-width: 260px;
 }
 .dxc-handoff {
