@@ -170,7 +170,6 @@ export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, d
     collapse()
   }
 
-  const gallery = <button type="button" onClick={onGallery}><ImageIcon size={15}/>{t('ai.gallery')}</button>
   return <div className={'dal dxc-dock' + (dark ? ' dal-dark' : '')} data-open={open}
     onDragOver={e => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy' }}
     onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); e.stopPropagation(); void addFiles([...e.dataTransfer.files]) }}
@@ -193,18 +192,9 @@ export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, d
       void addFiles([...e.target.files])
       e.target.value = ''
     }}/>
-    <div className="dxc-dock-launch" hidden={open}>
-      <button type="button" ref={launcher} aria-expanded={open} onClick={expand}>
-        <SparklesIcon/>{t('toolbar.ai')}
-      </button>
-      <span/>
-      <button type="button" onClick={() => {
-        const images = selectedImages(apiRef.current)
-        if (images.length) addReferences(images)
-        else { expand(); fileInput.current.click() }
-      }}><PlusIcon size={14}/>{t('ai.reference')}{refs.length > 0 && ' · ' + refs.length}</button>
-      {gallery}
-    </div>
+    {!open && <button type="button" className="dxc-dock-launch" ref={launcher} aria-haspopup="dialog" onClick={expand}>
+      <SparklesIcon/>{t('toolbar.ai')}
+    </button>}
     {open && <section role="dialog" aria-label={t('ai.title')}>
       <header>
         <strong><SparklesIcon/>{t('ai.title')}</strong>
@@ -231,7 +221,7 @@ export function GenerationDock({ t, dark, apiRef, target, sessionId, readOnly, d
           <PlusIcon size={14}/>{t('ai.reference')}
         </button>
         {hasSelection && <button type="button" onClick={() => addReferences(selectedImages(apiRef.current))}>{t('ai.selected')}</button>}
-        {gallery}
+        <button type="button" onClick={onGallery}><ImageIcon size={15}/>{t('ai.gallery')}</button>
       </div>
       <textarea ref={promptBox} value={prompt} onChange={e => patch({ prompt:e.target.value })}
         aria-label={t('ai.promptPlaceholder')}

@@ -242,7 +242,7 @@ endpoint, or a local CLI), exposed as `excalidraw_generate_image` (and driven fr
 
 Open **AI image** at the bottom of the canvas. Enter a prompt and choose an output type, model, aspect ratio and, where supported, resolution. **Generate** or Cmd/Ctrl + Enter places the result on the canvas without sending a chat message. Esc collapses the panel and keeps the draft until you leave the canvas.
 
-Select images on the canvas and click **Reference**, drag images from your assets or the gallery, or paste images into the panel. **Use** in the gallery fills in a prompt. Check **Include example image** to add the example as a reference.
+Select images on the canvas and choose **AI image** → **Add selected images**, drag images from your assets or the gallery, or paste images into the panel. **Use** in the gallery fills in a prompt. Check **Include example image** to add the example as a reference.
 
 Select an image and choose **Split Layers**.
 

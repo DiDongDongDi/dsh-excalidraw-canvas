@@ -9,11 +9,11 @@ export const DOCK_CSS = `
 .dxc-dock [hidden] { display:none }
 .dal.dxc-dock button { white-space:nowrap; gap:6px; border-radius:9px; color:var(--soft) }
 .dal.dxc-dock button:hover { color:var(--ink) }
-.dxc-dock-launch { display:flex;align-items:center;padding:4px;gap:2px }
-.dxc-dock-launch > span { height:14px;width:1px;background:var(--line);margin:0 3px }
-.dxc-dock .dxc-dock-launch button { padding:6px 10px; min-height:32px; border-radius:18px }
-.dxc-dock .dxc-dock-launch button:first-child { color:var(--brand);background:var(--tint);font-weight:600;padding:6px 13px }
-.dxc-dock .dxc-dock-launch button:first-child:hover { background:var(--brand);color:var(--paper) }
+.dal.dxc-dock .dxc-dock-launch {
+  display:flex; min-height:38px; padding:8px 16px; border-radius:24px;
+  color:var(--brand); background:var(--tint); font-weight:600
+}
+.dal.dxc-dock .dxc-dock-launch:hover { background:var(--brand);color:var(--paper) }
 .dxc-dock[data-open=true] {
   z-index:17; width:520px; border-radius:18px;max-height:calc(100% - 40px); overflow:auto;
   overscroll-behavior:contain;box-shadow:0 3px 12px #18153510,0 10px 40px #18153518;
@@ -72,7 +72,6 @@ export const DOCK_CSS = `
 }
 @container dxc (max-width:590px) {
   .dxc-selection-bar:has(~ .dxc-dock[data-open=true]) { visibility:hidden }
-  .dxc-dock[data-open=false]:has(~ .dxc-minimap:not([hidden])) { left:calc(50% - 74px) }
   .dxc-dock[data-open=true]:has(~ .dxc-minimap:not([hidden])) {
     bottom:min(156px,45%);max-height:calc(100% - min(156px,45%) - 8px);
     max-width:calc(100% - 20px);left:50%
@@ -81,12 +80,10 @@ export const DOCK_CSS = `
   .dxc-dock footer { gap:4px }
   .dxc-dock-model { max-width:120px }
 }
-@container dxc (max-width:490px) {
-  .dxc-dock[data-open=false]:has(~ .dxc-minimap:not([hidden])) { left:50%;bottom:156px }
+@container dxc (max-width:440px) {
+  .dxc-dock[data-open=false]:has(~ .dxc-minimap:not([hidden])) { bottom:156px }
 }
 @container dxc (max-width:390px) {
-  .dxc-dock .dxc-dock-launch button { padding-inline:6px }
-  .dxc-dock-launch button:not(:first-child) svg { display:none!important }
   .dxc-dock-model { max-width:100% }
 }
 `
