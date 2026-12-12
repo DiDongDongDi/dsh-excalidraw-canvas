@@ -1,6 +1,6 @@
 /**
  * Pure client state helper for inline Backend Profile selectors in the Canvas
- * top AI Generate popover and Selection Floating Bar redraw/mask drawer.
+ * generation dock and Selection Floating Bar redraw/mask drawer.
  *
  * @module dsh-excalidraw-canvas/client/backend-selector
  */

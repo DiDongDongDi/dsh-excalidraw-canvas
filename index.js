@@ -3359,6 +3359,7 @@ export async function apply(ctx, config) {
       aspectRatio: entry.aspectRatio ?? args.aspectRatio,
       transparent: entry.transparent ?? args.transparent,
       size: entry.size ?? args.size,
+      imageSize: entry.imageSize ?? args.imageSize,
       quality: entry.quality ?? args.quality,
     }))
 
@@ -4100,7 +4101,7 @@ export async function apply(ctx, config) {
       imageSize: {
         type: 'string',
         enum: ['1K', '2K', '4K'],
-        description: 'Output resolution tier for decompose / segment / upscale (default 2K for decompose, 4K for upscale).',
+        description: 'Output resolution tier for supported Gemini image generation, SVG layering, decompose / segment / upscale (default 2K for decompose, 4K for upscale).',
       },
       aspectRatio: { type: 'string', description: 'Aspect ratio such as "1:1", "16:9", "9:16", "4:3", "3:4".' },
       transparent: { type: 'boolean', description: 'Request a native RGBA transparent background.' },

@@ -104,7 +104,7 @@ test('excalidraw_generate_image works end-to-end with Gemini Nano Banana (text +
       await writeFile(join(dshHome, 'excalidraw-canvas', 'image-settings.json'), JSON.stringify({
         provider: 'gemini',
         baseUrl: `http://127.0.0.1:${port}/v1beta`,
-        model: 'gemini-2.5-flash-image',
+        model: 'gemini-nano-banana-3',
         apiKey: 'gem-key-123',
       }))
 
@@ -117,20 +117,22 @@ test('excalidraw_generate_image works end-to-end with Gemini Nano Banana (text +
         name: 'hero-art',
         prompt: 'isometric cat astronaut',
         aspectRatio: '16:9',
+        imageSize: '2K',
         transparent: true,
       }, {})
       assert.equal(res1.applied, true, res1.summary)
       assert.equal(requests.length, 1)
-      assert.equal(requests[0].url, '/v1beta/models/gemini-2.5-flash-image:generateContent')
+      assert.equal(requests[0].url, '/v1beta/models/gemini-nano-banana-3:generateContent')
       assert.equal(requests[0].key, 'gem-key-123')
       assert.deepEqual(requests[0].body.generationConfig?.responseModalities, ['IMAGE'])
       assert.equal(requests[0].body.generationConfig?.imageConfig?.aspectRatio, '16:9')
+      assert.equal(requests[0].body.generationConfig.imageConfig.imageSize, '2K')
 
       const doc1 = JSON.parse(await readFile(join(workspace, 'excalidraw', 'hero-art.excalidraw'), 'utf8'))
       const img1 = doc1.elements.find(e => e.type === 'image' && !e.isDeleted)
       assert.ok(img1)
       assert.equal(img1.customData?.dshImage?.backend, 'gemini')
-      assert.equal(img1.customData?.dshImage?.model, 'gemini-2.5-flash-image')
+      assert.equal(img1.customData?.dshImage?.model, 'gemini-nano-banana-3')
       assert.equal(img1.customData?.dshImage?.prompt, 'isometric cat astronaut')
 
       // 2. Reference-based edit referencing the existing Canvas image elementId!

@@ -133,13 +133,16 @@ export function useAssetDrag(canvasRef, perform, onDrag) {
       event.preventDefault()
       event.stopPropagation()
       const target = event.target
+      const dock = target.closest?.('.dxc-dock')
+      const reference = dock && canvasRef.current?.contains(dock)
       const chat = target.closest?.('[data-composer-card],[data-composer-seat]')
       const canvas = canvasRef.current?.querySelector('.excalidraw')?.contains(target)
-      event.dataTransfer.dropEffect = chat || canvas ? 'copy' : 'none'
+      event.dataTransfer.dropEffect = reference || chat || canvas ? 'copy' : 'none'
       if (event.type !== 'drop') return
       const item = drag.current
       drag.current = null; onDrag?.(false)
-      if (chat) void run.current('chat', [item])
+      if (reference) void run.current('again', [item])
+      else if (chat) void run.current('chat', [item])
       else if (canvas) void run.current('canvas', [item], { clientX: event.clientX, clientY: event.clientY })
     }
     const clear = () => { drag.current = null; onDrag?.(false) }

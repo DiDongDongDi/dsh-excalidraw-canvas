@@ -5,6 +5,8 @@
  * @module dsh-excalidraw-canvas/client/styles
  */
 
+import { DOCK_CSS } from './generation-dock-styles.js'
+
 /** Stylesheet for the canvas panel. */
 export const PANEL_CSS = `
 .dxc-root {
@@ -362,27 +364,7 @@ export const PANEL_CSS = `
 .dxc-handoff span {
   max-width: 280px;
 }
-.dxc-ai-anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-.dxc-ai-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 30;
-  width: 310px;
-  max-width: min(340px, 90vw);
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-radius: 10px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-1);
-  box-shadow: 0 10px 28px rgb(0 0 0 / 24%);
-}
+${DOCK_CSS}
 .dxc-ai-header {
   display: flex;
   align-items: center;
@@ -441,10 +423,6 @@ export const PANEL_CSS = `
   font-size: 11px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
-}
-.dxc-ai-note {
-  font-size: 11px;
-  color: var(--dsw-alias-state-warn-primary);
 }
 .dxc-ai-modal-backdrop {
   position: absolute;

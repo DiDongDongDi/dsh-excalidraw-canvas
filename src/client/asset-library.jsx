@@ -67,7 +67,8 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
   const [confirm, setConfirm] = useState(null)
   const fileInput = useRef(null)
   const request = useRef(0)
-  const performDrag = useAssetDrag(canvasRef, perform)
+  const [dragging, setDragging] = useState(false)
+  const performDrag = useAssetDrag(canvasRef, perform, setDragging)
 
   async function refresh(scan = false) {
     const serial = ++request.current
@@ -141,13 +142,15 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
       return
     }
     if (action === 'copy') return navigator.clipboard.writeText(item.prompt)
+    const sourceApi = apiRef.current
     const payload = await loadAsset(item, session)
     if (action === 'canvas') return placement(item, payload)
     const blob = await imageBlob(payload)
     if (action === 'again') {
       const url = await dataUrl(blob)
-      regenerate({ name, dataBase64: url.split(',')[1], mimeType: blob.type })
+      if (sourceApi !== apiRef.current) return
       close()
+      regenerate({ name, url })
       return
     }
     const file = namedImage(name, blob)
@@ -225,7 +228,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
     <button type="button" className="dal-launch" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
       <LayersIcon />{tr('button')}
     </button>
-    {open && <section onClick={e => {
+    {open && <section style={dragging ? { opacity:0, pointerEvents:'none' } : undefined} onClick={e => {
       if (!e.target.closest('[aria-expanded]')) setMenu(null)
     }} aria-label={tr('title')} className="dal-panel" onDrop={drop} onDragOver={drop} onDragEnter={drop}
       onKeyDown={event => {

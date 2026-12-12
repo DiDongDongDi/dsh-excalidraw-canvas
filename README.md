@@ -240,6 +240,10 @@ error. No heavy Mermaid renderer is bundled (~3.4 MiB saved).
 The panel's AI entry point runs through a pluggable **Image Backend** (Gemini Nano Banana 3, an OpenAI-compatible
 endpoint, or a local CLI), exposed as `excalidraw_generate_image` (and driven from both Canvas UI controls and `/excalidraw-design` natural language):
 
+Open **AI image** at the bottom of the canvas. Enter a prompt and choose an output type, model, aspect ratio and, where supported, resolution. **Generate** or Cmd/Ctrl + Enter places the result on the canvas without sending a chat message. Esc collapses the panel and keeps the draft until you leave the canvas.
+
+Select images on the canvas and click **Reference**, drag images from your assets or the gallery, or paste images into the panel. **Use** in the gallery fills in a prompt. Check **Include example image** to add the example as a reference.
+
 Select an image and choose **Split Layers**.
 
 - **Edit text** runs the layering model and places a copy beside the original. Double-click a text layer or select its Frame and edit a field in the Layers panel. Local edits require no model calls. **Check base** previews the artwork without text layers, leaving the saved scene alone.

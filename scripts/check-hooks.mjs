@@ -17,7 +17,7 @@
 import { readFileSync } from 'node:fs'
 
 /** Files whose component bodies are checked. */
-const FILES = ['src/client/panel.jsx', 'src/client/index.jsx', 'src/client/ai-controls.jsx', 'src/client/asset-library.jsx', 'src/client/reference-gallery.jsx', 'src/client/generation-overlay.jsx', 'src/client/canvas-minimap.jsx', 'src/client/export-dialog.jsx', 'src/client/frame-layers-panel.jsx']
+const FILES = ['src/client/panel.jsx', 'src/client/index.jsx', 'src/client/ai-controls.jsx', 'src/client/generation-dock.jsx', 'src/client/asset-library.jsx', 'src/client/reference-gallery.jsx', 'src/client/generation-overlay.jsx', 'src/client/canvas-minimap.jsx', 'src/client/export-dialog.jsx', 'src/client/frame-layers-panel.jsx']
 
 /** Read the parameter list of a `function name(...)` declaration. */
 const FUNCTION = /function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/g

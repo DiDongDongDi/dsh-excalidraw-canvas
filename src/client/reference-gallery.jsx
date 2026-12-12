@@ -4,7 +4,7 @@ import { ImageIcon, ReloadIcon } from './icons.jsx'
 import { GALLERY_CSS } from './gallery-styles.js'
 import { galleryPreset, isVerified, supportsNano, NANO, variantFor } from './gallery-models.js'
 import { computeBackendSelectorState } from './backend-selector.js'
-import { download, namedImage, placeAssets, placement, useAssetDrag } from './asset-transfer.js'
+import { dataUrl, download, namedImage, placeAssets, placement, useAssetDrag } from './asset-transfer.js'
 
 const dimensions = new Map()
 
@@ -46,11 +46,10 @@ function Picture({ item, label, large, drag }) {
     src={canvasApi.galleryImage(item.picture)} onError={() => setFailed(true)} />
 }
 
-export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, target, visitCase, draftRef, generate,
+export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, target, visitCase, draftRef, generate, open, setOpen,
   canvasRef, apiRef, send, readOnly }) {
   const label = (zh, en) => lang.startsWith('zh') ? zh : en
   const title = label('参考画廊', 'Reference gallery')
-  const [open, setOpen] = useState(false)
   const [filters, setFilters] = useState(() => ({ ...view }))
   const [items, setItems] = useState([])
   const [stars, setStars] = useState(new Map())
@@ -79,7 +78,12 @@ export function ReferenceGallery({ lang, dark, t, libraryOpen, closeLibrary, tar
       const response = await fetch(canvasApi.galleryImage(art.picture))
       if (!response.ok) throw new Error(label('图片不可用，请重试','Image unavailable. Retry.'))
       const blob = await response.blob()
-      if (action === 'canvas') {
+      if (action === 'again') {
+        const url = await dataUrl(blob)
+        if (api !== apiRef.current) return
+        close()
+        draftRef.current?.addReference({ name: art.title || art.model, url, sourceRef: art.picture })
+      } else if (action === 'canvas') {
         const part = await placement({}, blob)
         placeAssets(api, [part], point, { apiRef, canvasRef, readOnly, t })
         notify(label('已添加到画布','Added to canvas'))

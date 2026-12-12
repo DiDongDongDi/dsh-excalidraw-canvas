@@ -27,11 +27,11 @@ import {
   PlusIcon,
   ReloadIcon,
   SendIcon,
-  SparklesIcon,
   SunIcon,
   ThemeAutoIcon,
 } from './icons.jsx'
-import { AiGeneratePopover, ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
+import { GenerationDock } from './generation-dock.jsx'
+import { ImageSettingsModal, SelectionFloatingBar } from './ai-controls.jsx'
 import { AssetLibrary } from './asset-library.jsx'
 import { ReferenceGallery } from './reference-gallery.jsx'
 import { FrameLayersPanel } from './frame-layers-panel.jsx'
@@ -519,7 +519,9 @@ function renderPanel(props) {
   const [galleryTarget, visitCase] = useState(null)
   const draftRef = useRef(null)
   const [selectionSaved, setSelectionSaved] = useState(0)
-  const [aiPopover, setAiPopover] = useState(null) // null | { mode: 'single' | 'layers', referenceElementId?: string | null }
+  const [galleryOpen, setGalleryOpen] = useState(false)
+  const [dockOpen, setDockOpen] = useState(false)
+  useEffect(() => { setDockOpen(false) }, [canvas, sessionId])
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
   const [localJobs, setLocalJobs] = useState([])
   const [hostJobs, setHostJobs] = useState([])
@@ -2065,6 +2067,10 @@ function renderPanel(props) {
   })()
 
   const showCanvas = phase === 'ready' && scene !== null
+  function openImageSettings() {
+    setDockOpen(false)
+    if (props.onOpenPluginSettings?.() !== true) setAiSettingsOpen(true)
+  }
   const visibleGenerationJobs = mergeHostAndLocalJobs(localJobs, hostJobs, currentKey)
   const assetLibrary = (
     <>
@@ -2074,12 +2080,13 @@ function renderPanel(props) {
       source={target?.path ?? options.find(entry => entry.name === currentLabel)?.path}
       paths={options.map(entry => entry.path)} send={sendAssets} visitCase={visitCase}
       jump={path => { void flush().then(ok => { if (ok) setTarget({ path }) }) }}
-      regenerate={reference => setAiPopover({ mode: 'single', reference })}
+      regenerate={reference => draftRef.current?.addReference(reference)}
     />
     <ReferenceGallery t={t} lang={lang} dark={theme} libraryOpen={libraryOpen}
       canvasRef={canvasBoxRef} apiRef={apiRef} send={sendAssets} readOnly={!showCanvas || claim !== 'free'}
       target={galleryTarget} visitCase={visitCase} draftRef={draftRef}
-      generate={showCanvas ? preset => setAiPopover({ mode:'single', preset }) : null}
+      open={galleryOpen} setOpen={setGalleryOpen}
+      generate={showCanvas ? preset => draftRef.current?.applyPreset(preset) : null}
       closeLibrary={() => setLibraryOpen(false)} />
     </>
   )
@@ -2220,40 +2227,6 @@ function renderPanel(props) {
         >
           <SendIcon size={15} />
         </button>
-        <span className="dxc-ai-anchor">
-          <button
-            type="button"
-            className="dxc-icon-button"
-            title={t('toolbar.ai')}
-            aria-label={t('toolbar.ai')}
-            onClick={() => setAiPopover(current => current === null ? { mode: 'single', referenceElementId: null } : null)}
-            disabled={!showCanvas}
-          >
-            <SparklesIcon size={15} />
-          </button>
-          {aiPopover !== null && (
-            <AiGeneratePopover
-              t={t}
-              target={target}
-              sessionId={sessionId}
-              initialMode={aiPopover.mode}
-              draftRef={draftRef}
-              preset={aiPopover.preset}
-              libraryReference={aiPopover.reference}
-              referenceElementId={aiPopover.referenceElementId ?? null}
-              onClose={() => setAiPopover(null)}
-              onOpenSettings={() => {
-                setAiPopover(null)
-                if (props.onOpenPluginSettings?.() !== true) {
-                  setAiSettingsOpen(true)
-                }
-              }}
-              onSubmitJob={launchGenerationJob}
-              onGenerated={msg => flash(msg)}
-              onError={msg => setFailure(msg)}
-            />
-          )}
-        </span>
         <span className={`dxc-status dxc-status-${status}`} role="status" aria-live="polite">
           {hint?.text ?? failure ?? t(`status.${status}`)}
         </span>
@@ -2317,8 +2290,8 @@ function renderPanel(props) {
             dark={theme}
             onCancel={cancelGenerationJob}
             onRetry={retryGenerationJob}
-            onEdit={aiPopover ? null : job => {
-              setAiPopover({ mode:'single', preset:job.retryDescriptor.editPreset })
+            onEdit={dockOpen ? null : job => {
+              draftRef.current?.restore(job.retryDescriptor.editPreset)
               dismissGenerationJob(job.id)
             }}
             onDismiss={dismissGenerationJob}
@@ -2331,17 +2304,19 @@ function renderPanel(props) {
             onSplitLayers={splitSelectedLayers}
             onSplit3dPoster={splitSelected3dPoster}
             onConvertToSvg={convertSelectedToSvg}
-            onOpenCustomLayers={id => setAiPopover({ mode: 'layers', referenceElementId: id })}
+            onOpenCustomLayers={id => draftRef.current?.customLayers(id)}
             onUpscaleImage={upscaleSelectedImage}
             onSaveSelection={saveSelection}
             onSendSelection={() => void sendSelection(3)}
-            onOpenSettings={() => {
-              if (props.onOpenPluginSettings?.() !== true) {
-                setAiSettingsOpen(true)
-              }
-            }}
+            onOpenSettings={openImageSettings}
           />
           {assetLibrary}
+          <GenerationDock key={`generate-${sessionId}-${currentKey}`} t={t} dark={theme} apiRef={apiRef}
+            target={target} sessionId={sessionId} readOnly={claim !== 'free'} draftRef={draftRef}
+            open={dockOpen} setOpen={setDockOpen} onSubmitJob={launchGenerationJob}
+            onGallery={() => { setLibraryOpen(false); setGalleryOpen(true) }}
+            onOpenSettings={openImageSettings}
+          />
           <CanvasMinimap apiRef={apiRef} syncRef={minimapSyncRef} />
         </div>
       )}
