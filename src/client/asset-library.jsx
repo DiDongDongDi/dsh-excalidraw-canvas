@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { canvasApi } from './api.js'
 import { DownloadIcon, ImageIcon, LayersIcon, PlusIcon, ReloadIcon, SendIcon, SparklesIcon } from './icons.jsx'
-import { dataUrl, download, imageBlob, loadAsset, namedImage, placeAssets, placement, useAssetDrag } from './asset-transfer.js'
+import { dataUrl, download, downloadDiagram, imageBlob, loadAsset, namedImage, placeAssets, placement, useAssetDrag } from './asset-transfer.js'
 import { LIBRARY_CSS } from './asset-library-styles.js'
 
 function Tool({ label, children, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}>{children}</button>
 }
 
-function Thumbnail({ item, session, large, onMeasure }) {
+export function Thumbnail({ item, session, large, onMeasure, onDragStart }) {
   const ref = useRef(null)
   const [url, setUrl] = useState('')
   const size = useRef(item.size)
   useEffect(() => {
-    if (!item.scene) return
+    if (!item.scene && !item.diagramSpec) return
     let disposed = false
     let current
     const observer = new IntersectionObserver(entries => {
@@ -33,10 +33,10 @@ function Thumbnail({ item, session, large, onMeasure }) {
       observer.disconnect()
       if (current) URL.revokeObjectURL(current)
     }
-  }, [item.id, session, large])
-  const src = item.scene ? url : canvasApi.libraryFile(item.id, session)
-  return <span ref={ref} className="dal-thumb">
-    {src && src !== 'error' ? <img src={src} draggable={false} loading="lazy" alt={item.name}
+  }, [item.id, item.revision, item.title, session, large])
+  const src = item.scene || item.diagramSpec ? url : canvasApi.libraryFile(item.id, session)
+  return <span ref={ref} className="dal-thumb" data-diagram={item.diagram || undefined} draggable={onDragStart ? true : undefined} onDragStart={onDragStart}>
+    {src && src !== 'error' ? <img src={src} draggable={false} loading="lazy" alt={item.name || item.title}
       onLoad={event => onMeasure?.({ width: event.target.naturalWidth, height: event.target.naturalHeight, size: size.current })} /> : src ? '!' : '…'}
   </span>
 }
@@ -145,6 +145,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
     const sourceApi = apiRef.current
     const payload = await loadAsset(item, session)
     if (action === 'canvas') return placement(item, payload)
+    if (action === 'download' && item.diagram) return downloadDiagram(name, payload)
     const blob = await imageBlob(payload)
     if (action === 'again') {
       const url = await dataUrl(blob)
@@ -154,7 +155,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
       return
     }
     const file = namedImage(name, blob)
-    if (action === 'download') return download(file)
+    if (action === 'download' || action === 'png') return download(file)
     return file
   }
 
@@ -178,7 +179,10 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
           failures.push(item.name + ' · ' + err.message)
         }
       }
-      if (parts.length) placeAssets(api, parts, point, { apiRef, canvasRef, readOnly, t })
+      if (parts.length) {
+        placeAssets(api, parts, point, { apiRef, canvasRef, readOnly, t })
+        if (parts.some(part => part.diagram) && !failures.length) close()
+      }
       if (files.length) await send(files)
       if (action === 'remove') { setDetail(null); setNewName(null) }
       if (['remove', 'upload', 'favorite', 'rename'].includes(action)) await refresh()
@@ -193,15 +197,16 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
 
   const query = search.trim().toLowerCase()
   const filtered = items.filter(item => (!scope || item.canvases.includes(source))
-    && (filter === 'all' || (filter === 'favorite' ? item.favorite : item.kind === filter))
-    && (!query || [item.name, item.prompt].some(value => value?.toLowerCase().includes(query))))
+    && (filter === 'all' || (filter === 'favorite' ? item.favorite : filter === 'diagram' ? item.diagram : item.kind === filter))
+    && (!query || [item.name, item.prompt, item.labels].some(value => value?.toLowerCase().includes(query))))
   const batch = filtered.filter(item => selected?.includes(item.id))
   function controls(list) {
     const disabled = !list.length || busy
+    const editable = list.length > 0 && list.every(item => item.diagram)
     return <>
       <Tool label={tr('canvas')} disabled={disabled || readOnly} onClick={() => perform('canvas', list)}><PlusIcon /></Tool>
       <Tool label={tr('chat')} disabled={disabled} onClick={() => perform('chat', list)}><SendIcon /></Tool>
-      <Tool label={tr('download')} disabled={disabled} onClick={() => perform('download', list)}><DownloadIcon /></Tool>
+      <Tool label={tr(editable ? 'editable' : 'download')} disabled={disabled} onClick={() => perform('download', list)}><DownloadIcon /></Tool>
     </>
   }
   function favorite(item) {
@@ -259,7 +264,9 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
       </div> : current ? <div className="dal-detail">
         <div draggable onDragStart={e => performDrag(e, current)}><Thumbnail key={current.id} item={current} session={session} large onMeasure={measure} /></div>
         <div className="dal-row">{controls([current])}{favorite(current)}
-          <button disabled={readOnly} onClick={() => perform('again', [current])}><SparklesIcon size={14}/>{tr('again')}</button></div>
+          {current.diagram
+            ? <button disabled={busy} onClick={() => perform('png', [current])}>{tr('png')}</button>
+            : <button disabled={readOnly} onClick={() => perform('again', [current])}><SparklesIcon size={14}/>{tr('again')}</button>}</div>
         {newName === null ? <strong>{current.name}</strong> : <form className="dal-row" onSubmit={event => {
           event.preventDefault()
           void perform('rename', [current])
@@ -268,6 +275,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
           <button disabled={!newName.trim()}>{tr('rename')}</button>
           <button type="button" onClick={() => setNewName(null)}>{t('prompt.cancel')}</button>
         </form>}
+        {current.diagram && <small>{tr('diagram')} · {tr(current.kind === 'manual' ? 'manual' : 'latest')}</small>}
         {measured && <small>{[measured.width + ' × ' + measured.height,
           current.scene ? 'PNG' : current.mimeType.slice(6).toUpperCase(), Math.ceil(measured.size / 1024) + ' KB',
           current.degraded && tr('degraded')].filter(Boolean).join(' · ')}</small>}
@@ -301,7 +309,7 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
       </div> : <>
         <input type="search" aria-label={tr('search')} placeholder={tr('search')} value={search}
           onChange={e => { setSearch(e.target.value); select(null) }} />
-        <div className="dal-row dal-filters">{['all','favorite','ai','import','manual'].map(key =>
+        <div className="dal-row dal-filters">{['all','favorite','diagram','ai','import','manual'].map(key =>
           <button key={key} aria-pressed={filter === key} onClick={() => { setFilter(key); select(null) }}>{tr(key)}</button>)}</div>
         <div className="dal-row">
           <select value={scope ? 'current' : 'workspace'} onChange={e => { setScope(e.target.value === 'current'); select(null) }}>
@@ -316,17 +324,19 @@ export function AssetLibrary({ t, dark, session, apiRef, canvasRef, readOnly, so
               <Thumbnail item={item} session={session}/>
               <span title={item.name}>{item.name}</span>
               {selected ? <b>{selected.includes(item.id) ? '✓' : '○'}</b> : item.favorite && <b>★</b>}
+              {item.diagram && filter !== 'diagram' && <small>{tr('diagram')}</small>}
               {item.layers && <small><LayersIcon size={12}/>{item.layers}</small>}
             </button>
             {!selected && actions(item)}
             {!selected && menu === item.id && <div className="dal-more">
               <button onClick={() => { setDetail(item.id); setNewName(item.name) }}>{tr('rename')}</button>
+              {item.diagram && <button onClick={() => perform('png', [item])}>{tr('png')}</button>}
               {item.prompt && <button onClick={() => setDetail(item.id)}>{tr('viewPrompt')}</button>}
               {item.prompt && <button onClick={() => perform('copy', [item])}>{tr('copy')}</button>}
               <button className="dal-danger" onClick={() => setConfirm([item])}>{tr('remove')}</button>
             </div>}
           </article>)}
-          {!filtered.length && <div className="dal-empty"><ImageIcon size={32}/>{tr(items.length ? 'noResults' : 'empty')}</div>}
+          {!filtered.length && <div className="dal-empty"><ImageIcon size={32}/>{tr(filter === 'diagram' && !query && !scope ? 'emptyDiagrams' : items.length ? 'noResults' : 'empty')}</div>}
         </div>
         {selected && <div className="dal-row dal-batch"><strong>{tr('selected')} {batch.length}</strong>
           <span className="dal-fill"/>{controls(batch)}

@@ -63,6 +63,10 @@ Without an open panel, supply a workspace image path or attach the source image.
 
 Describe a system in DSH chat or paste Mermaid and ask the agent for editable nodes and connections. Drawing and exporting diagrams require no image backend.
 
+Open **Inspiration library → Diagrams** for 23 offline templates, including nested architectures, swimlanes, UML classes, Gantt charts, funnels and testing pyramids. Filter by category, search labels or open **Details** to zoom in. Click **Insert diagram** to avoid existing content or drag to a specific spot. Edit the shapes, labels and connectors directly.
+
+Each template includes a drawing prompt. Select **Copy prompt** or open **Details → Add to draft**. Replace the sample names, data and steps before sending it to DSH. The prompt asks for a new canvas by default.
+
 ### Draw a checkout architecture
 
 > Create a canvas named checkout with three columns. Put Web, iOS and Android on the left. In the middle, connect Order API to Hold stock and then Save order. On the right, connect Queue to Pack order and then Notify buyer. Connect the three groups from left to right.
@@ -200,6 +204,8 @@ Edits save automatically. Use **Send selection to the conversation** to attach a
 ### Reuse assets
 
 **Assets** collects generated, edited and imported images automatically. Select a drawing and choose **Save to assets** to reuse editable elements. You can also drop files directly into the library. Download an asset, drag it onto a canvas or add it to a chat draft. Open the canvas in the conversation sidebar to see both drop targets together.
+
+**Assets → Diagrams** keeps the latest recognized diagram per canvas. It recognizes connected shapes or multiple labeled nodes. Search by node text or save a selection as a separate copy. Download editable `.excalidraw` files or PNGs. Chat receives a PNG preview.
 
 The library stores independent copies under `$DSH_HOME/excalidraw-canvas/libraries`, separated by workspace path. This uses extra disk space. Removing an image from the canvas leaves the library copy available. Deleting a library item leaves existing canvas placements intact.
 

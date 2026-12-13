@@ -308,3 +308,66 @@ test('anonymous fallback retries on failure and never sends drafts or a session'
   assert.equal((await call(req)).json.text,'工作室肖像')
   assert.deepEqual(sent,[[example.prompt],[example.prompt]])
 })
+
+test('offline diagrams use native layouts, stable localized bookmarks and no image backend', async t => {
+  const { call, boot } = await setup(t)
+  const { buildDiagram } = await import('../lib/host-diagram.js')
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => { requests.push(url); throw Error('offline') })
+  const templates = result => result.json.items.filter(item => item.diagramSpec)
+  const zh = templates(await call({ action:'list', lang:'zh-CN' }))
+  assert.equal(new Set(zh.map(item => item.id)).size, zh.length)
+  for (const demo of ['workflow','architecture','nested-arch','swimlane','er','sequence','state',
+    'class-diagram','mindmap','quadrant','gantt','funnel','pyramid','headless-export']) {
+    assert.ok(zh.some(item => item.id === 'diagrams/' + demo), demo)
+  }
+  for (const layout of ['flow','tree','matrix','radial','timeline','sequence','er','swimlane',
+    'class','state','mindmap','quadrant','gantt','pyramid','funnel']) {
+    assert.ok(zh.some(item => item.diagramSpec.layout === layout), layout)
+  }
+  assert.ok(zh.some(item => item.category === '架构图'))
+  assert.ok(zh.some(item => item.category === '流程图'))
+  const id = zh[0].id
+  assert.equal((await call({ action:'bookmark', id, value:true })).status, 200)
+  const english = await boot()({ action:'list', lang:'en' })
+  const en = templates(english)
+  assert.equal(english.json.bookmarks[0].id, id)
+  assert.deepEqual(en.map(item => item.id), zh.map(item => item.id))
+  en.forEach((item, i) => assert.notEqual(item.title, zh[i].title))
+  for (const item of zh) assert.match(item.prompt, /新建.*Excalidraw.*可单独编辑/)
+  for (const item of en) {
+    assert.match(item.prompt, /new Excalidraw canvas.*editable/)
+    assert.doesNotMatch(item.prompt, /[一-龥]/)
+  }
+  for (const item of [...zh, ...en]) {
+    const { prompt, diagramSpec:spec } = item
+    assert.ok(prompt.includes(item.title) && prompt.includes(item.category))
+    assert.doesNotMatch(prompt, /undefined|\[object Object\]/)
+    assert.ok(!('brief' in spec))
+    for (const n of spec.nodes) {
+      if (n.start) assert.ok(prompt.includes(n.start) && prompt.includes(n.end))
+      if (['funnel','pyramid'].includes(spec.layout)) {
+        assert.ok(prompt.includes(n.label) && prompt.includes(n.description))
+      }
+      for (const field of n.fields ?? []) assert.ok(prompt.includes(field.name + ' ' + field.type))
+      for (const method of n.methods ?? []) assert.ok(prompt.includes(method))
+    }
+    assert.equal(supportsNano(item), false)
+    assert.equal(item.picture, undefined)
+    const elements = buildDiagram(item.diagramSpec, 'light')
+    const ids = new Set(elements.map(el => el.id))
+    assert.equal(ids.size, elements.length)
+    assert.ok(elements.some(el => el.type === 'text' && el.text), item.title)
+    assert.ok(elements.some(el => el.type !== 'text'), item.title)
+    if (item.diagramSpec.edges.length) {
+      assert.ok(elements.some(el => el.type === 'arrow' || el.type === 'line'), item.title)
+    }
+    for (const el of elements) {
+      const refs = [el.containerId, el.startBinding?.elementId, el.endBinding?.elementId,
+        ...(el.boundElements ?? []).map(b => b.id)]
+      for (const ref of refs.filter(Boolean)) assert.ok(ids.has(ref), item.title + ' → ' + ref)
+    }
+    assert.ok(!elements.some(el => el.type === 'image'))
+  }
+  assert.deepEqual(requests, [])
+})

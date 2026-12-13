@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, stat, rename, unlink, writeFile } from 'node:
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { hashImageBytes, parseDataUrl, readSidecarAsset, toDataUrl } from './asset-store.js'
-import { isCanvasFile } from './excalidraw-image.js'
+import { isCanvasFile, stripCanvasExt } from './excalidraw-image.js'
 import { storageSettingsPath } from './storage-settings.js'
 
 function fail(status, message) {
@@ -83,6 +83,52 @@ async function layeredScene({ members, frame }, scene, folder) {
   return { elements, files, svg: original ? toDataUrl(original.buffer, 'image/svg+xml') : undefined }
 }
 
+const nodeTypes = new Set(['rectangle', 'diamond', 'ellipse'])
+const diagramTypes = new Set([...nodeTypes, 'text', 'line', 'arrow'])
+
+// Require structure so a caption, a photo frame or loose brush strokes stay out of Diagrams.
+function isDiagram(elements) {
+  const nodes = new Set(elements.filter(el => nodeTypes.has(el.type)).map(el => el.id))
+  const labels = new Set(elements.filter(el => el.type === 'text' && nodes.has(el.containerId)).map(el => el.containerId))
+  if (labels.size >= 2) return true
+  // Funnel and pyramid tiers use a closed polygon grouped with free text.
+  // Inserting a template remaps group IDs, so only rely on the shared group.
+  const textGroups = new Set(elements.filter(el => el.type === 'text').map(el => el.groupIds?.[0]).filter(Boolean))
+  if (textGroups.size >= 2) {
+    const tiers = new Set()
+    for (const { type, groupIds, points } of elements) {
+      if (type !== 'line' || !textGroups.has(groupIds?.[0]) || !(points?.length >= 4)) continue
+      const first = points[0], last = points[points.length - 1]
+      if (first && last && first[0] === last[0] && first[1] === last[1]) tiers.add(groupIds[0])
+    }
+    if (tiers.size >= 2) return true
+  }
+  const ids = new Set(elements.map(el => el.id))
+  return elements.some(el => el.type === 'arrow' &&
+    (nodes.size >= 2 || (ids.has(el.startBinding?.elementId) && ids.has(el.endBinding?.elementId))))
+}
+
+function diagramElements(elements) {
+  const excluded = new Set(elements.filter(el => el.type === 'frame' && el.customData?.dshSvgSource).map(el => el.id))
+  const shapes = elements.filter(el => !el.isDeleted && diagramTypes.has(el.type) &&
+    !el.customData?.dshImage && !el.customData?.libraryId && !excluded.has(el.frameId))
+  if (!isDiagram(shapes)) return []
+  const ids = new Set(shapes.map(el => el.id))
+  return shapes.filter(el => !el.containerId || ids.has(el.containerId)).map(el => ({
+    ...el, frameId: null,
+    boundElements: el.boundElements?.filter(b => ids.has(b.id)) ?? null,
+    ...(el.startBinding && !ids.has(el.startBinding.elementId) ? { startBinding: null } : {}),
+    ...(el.endBinding && !ids.has(el.endBinding.elementId) ? { endBinding: null } : {}),
+  }))
+}
+
+function diagramInfo(elements) {
+  return {
+    diagram: true,
+    labels: elements.filter(el => el.type === 'text').map(el => el.text).join(' ').slice(0, 1500),
+  }
+}
+
 export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
   const dir = join(dirname(storageSettingsPath()), 'libraries', hashImageBytes(root))
   const index = join(dir, 'index.json')
@@ -125,7 +171,26 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
     return item
   }
 
+  // One live snapshot per source. Explicitly saved selections remain independent copies.
+  async function captureDiagram(state, scene, source) {
+    const id = hashImageBytes('diagram:' + source)
+    if (state.removed[id]) return
+    const elements = diagramElements(scene.elements ?? [])
+    if (!elements.length) return
+    const buffer = Buffer.from(JSON.stringify({ elements, files: {} }))
+    const revision = hashImageBytes(buffer)
+    const previous = state.items[id]
+    if (previous?.revision === revision) return
+    await atomicWrite(blob(id), buffer)
+    state.items[id] = {
+      id, scene: true, kind: 'diagram', source, canvases: [source],
+      name: stripCanvasExt(basename(source)), mimeType: 'application/json',
+      ...previous, ...diagramInfo(elements), revision, size: buffer.length, created: Date.now(),
+    }
+  }
+
   async function capture(state, scene, source, folder) {
+    await captureDiagram(state, scene, source)
     const seen = new Set()
     let missing = false
     for (const group of compositions(scene.elements ?? [])) {
@@ -205,6 +270,21 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
 
   async function scan() {
     const warnings = []
+    const { items, scanned } = await load()
+    // Upgrade saved selections once, including ones whose original canvas is gone.
+    const legacy = Object.values(items).filter(item => item.kind === 'manual' && item.diagram === undefined)
+    if (legacy.length) await change(async state => {
+      for (const { id } of legacy) {
+        const item = state.items[id]
+        if (!item) continue
+        try {
+          const { elements } = JSON.parse(await readFile(blob(id), 'utf8'))
+          Object.assign(item, isDiagram(elements) ? diagramInfo(elements) : { diagram: false })
+        } catch {
+          warnings.push(item.name)
+        }
+      }
+    })
     const folder = resolve(root, directory)
     let entries
     try {
@@ -213,14 +293,13 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
       if (error.code !== 'ENOENT') throw error
       return warnings
     }
-    const { scanned } = await load()
     for (const entry of entries) {
       if (!entry.isFile() || !isCanvasFile(entry.name)) continue
       const file = join(folder, entry.name)
       const source = join(directory, entry.name).replaceAll('\\', '/')
       try {
         const info = await stat(file)
-        if (scanned[source] === Math.round(info.mtimeMs) + ':' + info.size) continue
+        if (scanned[source] === 'v3:' + Math.round(info.mtimeMs) + ':' + info.size) continue
         const doc = await readDocument(file)
         const ok = await record(doc.scene, source, folder, doc.rev)
         if (!ok) warnings.push(entry.name)
@@ -234,7 +313,7 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
   function record(scene, source, folder, rev) {
     return change(async state => {
       const complete = await capture(state, scene, source, folder)
-      if (complete) state.scanned[source] = rev
+      if (complete) state.scanned[source] = 'v3:' + rev
       else delete state.scanned[source]
       return complete
     })
@@ -286,7 +365,8 @@ export function assetLibrary({ root, lock, inspect, directory, readDocument }) {
         const buffer = Buffer.from(JSON.stringify({ elements, files }))
         delete state.removed[hashImageBytes(buffer)]
         return store(state, buffer, {
-          scene: true, kind: 'manual', name: title(request.name) || 'Selection',
+          scene: true, kind: 'manual', ...(isDiagram(elements) ? diagramInfo(elements) : { diagram: false }),
+          name: title(request.name) || 'Selection',
           source: request.source, canvases: [request.source],
         })
       }

@@ -824,15 +824,28 @@ export function SelectionFloatingBar(props) {
     const popup = node.querySelector('.dxc-ai-inline')
     const fit = () => {
       const width = canvas.clientWidth
-      const height = canvas.clientHeight
+      const footer = canvas.querySelector('.excalidraw--mobile .App-bottom-bar .App-toolbar-content')
+      const height = footer ? footer.getBoundingClientRect().top - canvas.getBoundingClientRect().top : canvas.clientHeight
       const bounds = node.getBoundingClientRect()
-      const left = Math.max(4, Math.min(bar.x - bounds.width / 2, width - bounds.width - 4))
+      const y = Math.min(bar.y, height - 8 - (bar.placement === 'below' ? bounds.height : 0))
+      node.style.top = y + 'px'
+      // A large selected diagram may extend underneath the library launchers.
+      let right = width - 4
+      if (!footer) {
+        const origin = canvas.getBoundingClientRect()
+        const top = origin.top + y - (bar.placement === 'above' ? bounds.height : 0)
+        for (const launcher of canvas.querySelectorAll('.dal-launch:not([hidden])')) {
+          const box = launcher.getBoundingClientRect()
+          if (top < box.bottom && top + bounds.height > box.top) right = Math.min(right, box.left - origin.left - 8)
+        }
+      }
+      const left = Math.max(4, Math.min(bar.x - bounds.width / 2, right - bounds.width))
       node.style.left = (left + bounds.width / 2) + 'px'
       if (!popup || !trigger) return
       popup.style.maxWidth = Math.max(0, width - 8) + 'px'
       const button = trigger.getBoundingClientRect()
       const position = selectionPopoverPosition({
-        width, height, left, top: bar.placement === 'above' ? bar.y - bounds.height : bar.y,
+        width, height, left, top: bar.placement === 'above' ? y - bounds.height : y,
         barHeight: bounds.height,
         triggerCenter: button.left + button.width / 2 - node.getBoundingClientRect().left,
         popupWidth: popup.offsetWidth, popupHeight: popup.offsetHeight,

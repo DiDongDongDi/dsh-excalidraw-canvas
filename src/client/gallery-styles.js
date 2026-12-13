@@ -22,6 +22,18 @@ export const GALLERY_CSS = `
 .dg-card { margin-bottom:16px;position:relative }
 .dg-dialog button.dg-photo { display:block;width:100%;padding:0;text-align:left;white-space:normal;overflow:hidden }
 .dg-photo img,.dg-art img { display:block;width:100%;height:auto;border-radius:11px;background:var(--surface);min-height:72px }
+.dg-diagram .dal-thumb { background:#fff;cursor:grab;border-radius:10px;border:1px solid var(--line) }
+.dg-diagram .dg-photo .dal-thumb { aspect-ratio:1.8;grid-template-rows:minmax(0,1fr);padding:6px }
+.dg-diagram .dal-thumb img { width:100%;height:100%;object-fit:contain;background:white;min-height:0;border-radius:0 }
+.dg-diagram .dg-art .dal-thumb { aspect-ratio:auto;height:100%;min-height:0;grid-template-rows:minmax(0,1fr) }
+.dg-diagram .dg-art img { max-height:100%;object-fit:contain }
+.dg-diagram .dg-art { position:relative }
+.dg-viewport { position:absolute;inset:14px;overflow:auto;overscroll-behavior:contain;container-type:size }
+.dg-sheet { width:100%;height:100% }
+.dg-sheet[data-zoom] { width:max(100%,min(250cqw,250cqh * var(--ratio)));height:max(100%,min(250cqh,250cqw / var(--ratio))) }
+.dg-dialog button.dg-zoom { position:absolute;bottom:28px;right:28px;background:var(--paper);border:1px solid var(--line);box-shadow:0 2px 8px #0002 }
+.dg-card.dg-diagram .dg-actions { margin-top:6px;gap:2px }
+.dg-card.dg-diagram .dg-actions button { font-size:12px;padding:5px 8px }
 .dg-name { padding:7px 4px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;font-weight:600 }
 .dg-photo small { padding:2px 4px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
 .dg-card .dg-star { position:absolute;right:8px;top:8px;background:var(--paper);border-radius:50%;font-size:17px;width:30px;height:30px;box-shadow:0 2px 8px #0002 }
@@ -38,6 +50,8 @@ export const GALLERY_CSS = `
 .dg-dialog img { cursor:grab }
 .dg-info { display:flex;flex-direction:column;padding:22px;gap:14px;overflow:auto;overflow-wrap:anywhere }
 .dg-info > * { flex:none }
+.dg-prompt { border-top:1px solid var(--line);padding-top:12px }
+.dg-prompt button:last-child { color:var(--brand);background:var(--tint) }
 .dg-info h2 { font-size:19px;line-height:1.4;margin:0 }
 .dg-info a { color:var(--brand);text-decoration:underline }
 .dg-info pre { margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.75 system-ui,sans-serif;background:var(--surface);border-radius:10px;padding:14px;user-select:text;cursor:text }
@@ -52,7 +66,7 @@ export const GALLERY_CSS = `
 .dg-empty { margin:60px auto;text-align:center;color:var(--soft) }
 @container (max-width:940px) {
   .dg-dialog { width:96%;height:96%;border-radius:12px }
-  .dg-tabs { padding:0;order:2;width:100%;gap:2px }
+  .dg-tabs { padding:0;order:2;width:100%;gap:2px;flex-wrap:nowrap;overflow-x:auto }
   .dg-tabs button { padding:5px 7px }
   .dg-tools,.dg-bar { padding:9px 12px;gap:6px }
   .dg-feed { padding:0 12px;gap:10px }

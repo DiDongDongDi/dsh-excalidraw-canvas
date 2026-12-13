@@ -198,3 +198,93 @@ test('a manually saved SVG frame keeps the original after its source disappears'
   const saved = (await call('library?id=' + id)).json
   assert.equal(saved.elements[1].customData.dshSvgSource.dataURL, toDataUrl(Buffer.from(svg), 'image/svg+xml'))
 })
+
+test('canvas diagrams update in place while saved selections, favorites and removals stay independent', async t => {
+  const { call, connect } = await setup(t)
+  const { buildDiagram } = await import('../lib/host-diagram.js')
+  const elements = buildDiagram({
+    nodes: [{ id:'a', label:'Cart' }, { id:'b', label:'Invoice' }],
+    edges: [{ from:'a', to:'b', label:'Pay' }],
+  }, 'light')
+  const scene = canvas()
+  scene.elements.push(...elements)
+  const save = () => call('save', { name:'checkout', scene })
+  assert.equal((await save()).status, 200)
+  const list = async () => (await connect()('library?scan=1')).json.items
+  const items = await list()
+  assert.equal(items.length, 2)
+  const asset = items.find(i => i.diagram)
+  assert.equal(asset.name, 'checkout')
+  assert.match(asset.labels, /Invoice/)
+  const file = 'library?id=' + asset.id
+  const diagram = (await call(file)).json
+  assert.equal(diagram.elements.length, elements.length)
+  assert.deepEqual(diagram.files, {})
+  const arrow = diagram.elements.find(el => el.type === 'arrow')
+  assert.equal(arrow.startBinding.elementId, 'a')
+  assert.equal(arrow.endBinding.elementId, 'b')
+  const saved = (await call('library', { action:'selection', name:'Before', target:{ name:'checkout' }, scene:diagram })).json
+  assert.equal(saved.kind, 'manual')
+  assert.equal(saved.diagram, true)
+  await call('library', { action:'update', id:asset.id, name:'Order', favorite:true })
+  const label = elements.find(e => e.containerId === 'b')
+  label.text = label.originalText = 'Receipt'
+  await save()
+  const updated = await list()
+  assert.equal(updated.length, 3)
+  const next = updated.find(i => i.id === asset.id)
+  assert.equal(next.favorite, true)
+  assert.equal(next.name, 'Order')
+  assert.notEqual(next.revision, asset.revision)
+  assert.match(next.labels, /Receipt/)
+  assert.match(updated.find(i => i.id === saved.id).labels, /Invoice/)
+  const copy = (await call(file)).json
+  for (const el of copy.elements) el.customData = { libraryId: asset.id }
+  await call('save', { name:'elsewhere', scene:copy })
+  assert.equal((await list()).length, 3)
+  await call('library', { action:'remove', id:asset.id })
+  await save()
+  assert.ok(!(await list()).some(i => i.id === asset.id))
+  assert.equal((await call('scene?name=checkout')).json.scene.elements.length, scene.elements.length)
+})
+
+test('historical diagram canvases are indexed without collecting photo captions or sketches', async t => {
+  const { call, root } = await setup(t)
+  const { buildDiagram } = await import('../lib/host-diagram.js')
+  const { diagramTemplates } = await import('../src/host/diagram-templates.js')
+  const templates = diagramTemplates()
+  const expected = new Map()
+  const scene = canvas()
+  scene.elements.push({id:'caption',type:'text',text:'photo'}, {id:'stroke',type:'freedraw'})
+  await call('save', { name:'photo', scene })
+  for (const [index, item] of templates.entries()) {
+    const elements = buildDiagram(item.diagramSpec, 'light')
+    expected.set('diagram-' + index, elements.map(el => el.id))
+    await writeFile(join(root, 'excalidraw', 'diagram-' + index + '.excalidraw'),
+      JSON.stringify({type:'excalidraw',version:2,files:{},elements}))
+  }
+  const { items, warnings } = (await call('library?scan=1')).json
+  assert.deepEqual(warnings, [])
+  assert.equal(items.filter(item => item.diagram).length, templates.length)
+  for (const item of items.filter(item => item.diagram)) {
+    const { elements } = (await call('library?id=' + item.id)).json
+    assert.deepEqual(elements.map(el => el.id), expected.get(item.name))
+  }
+  assert.equal(items.filter(item => !item.diagram).length, 1)
+})
+
+test('grouped funnel tiers are auto-collected on save, grouped open lines are not', async t => {
+  const { call } = await setup(t)
+  const { buildDiagram } = await import('../lib/host-diagram.js')
+  const { diagramTemplates } = await import('../src/host/diagram-templates.js')
+  const spec = diagramTemplates().find(item => item.diagramSpec.layout === 'funnel').diagramSpec
+  const elements = buildDiagram(spec, 'light')
+  for (const el of elements) el.groupIds = el.groupIds.map(id => id.replace('tier:', 'copy-'))
+  const scene = { type:'excalidraw', version:2, files:{}, elements }
+  await call('save', { name:'conversion', scene })
+  for (const el of elements) if (el.type === 'line') el.points = el.points.slice(0, 2)
+  await call('save', { name:'lines', scene })
+  const { items } = (await call('library')).json
+  assert.deepEqual(items.map(item => item.name), ['conversion'])
+  assert.match(items[0].labels, /激活率/)
+})

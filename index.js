@@ -881,7 +881,8 @@ export async function apply(ctx, config) {
   // A later scan retries documents whose revisions have not been indexed.
   const collectAssets = async (identity, scene, rev) => {
     if (identity.session && identity.workspace?.source !== 'session') return
-    if (!scene?.elements?.some(el => !el.isDeleted && (el.type === 'image' || el.customData?.libraryId || el.customData?.dshSvgSource))) return
+    if (!scene?.elements?.some(el => !el.isDeleted && (el.type === 'image' || el.type === 'arrow' ||
+      (el.type === 'line' && el.groupIds?.length) || el.containerId || el.customData?.libraryId || el.customData?.dshSvgSource))) return
     try {
       await libraryFor(identity.root).record(scene, identity.path, dirname(identity.file), rev)
     } catch (error) {

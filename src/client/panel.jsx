@@ -294,15 +294,15 @@ function formatOfTarget(target) {
 function selectionElements(all, ids) {
   const wanted = new Set(ids)
   for (const element of all) {
-    if (element.type === 'text' && element.containerId !== undefined && ids.has(element.containerId)) {
-      wanted.add(element.id)
-    }
-  }
-  for (const element of all) {
     if (element.type !== 'arrow' && element.type !== 'line') continue
     const from = element.startBinding?.elementId
     const to = element.endBinding?.elementId
     if (from !== undefined && to !== undefined && ids.has(from) && ids.has(to)) wanted.add(element.id)
+  }
+  for (const element of all) {
+    if (element.type === 'text' && element.containerId !== undefined && wanted.has(element.containerId)) {
+      wanted.add(element.id)
+    }
   }
   return all.filter(element => !element.isDeleted && wanted.has(element.id))
 }
@@ -1109,11 +1109,11 @@ function renderPanel(props) {
         }
         editable.dispatchEvent(event)
         await new Promise(resolve => window.requestAnimationFrame(() => resolve()))
-        if ((editable.textContent ?? '').includes(probe)) return true
+        if (editable.textContent !== before && (editable.textContent ?? '').includes(probe)) return true
         if (typeof document.execCommand === 'function') {
           document.execCommand('insertText', false, payload)
           await new Promise(resolve => window.requestAnimationFrame(() => resolve()))
-          if ((editable.textContent ?? '').includes(probe)) return true
+          if (editable.textContent !== before && (editable.textContent ?? '').includes(probe)) return true
         }
       } catch {
         // Fall through to legacy textarea / clipboard fallback.
@@ -1126,6 +1126,8 @@ function renderPanel(props) {
       if (setter) setter.call(input, nextVal)
       else input.value = nextVal
       input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.focus()
+      input.setSelectionRange(nextVal.length, nextVal.length)
       return true
     }
     return false
@@ -1332,18 +1334,28 @@ function renderPanel(props) {
     }
   }
 
-  async function sendAssets(files) {
-    if (!document.querySelector('[data-composer-card]') && props.showConversation) {
+  async function revealComposer(selector) {
+    if (!document.querySelector(selector) && props.showConversation) {
       if (!await flush()) throw new Error(t('error.save'))
       props.showConversation()
-      for (let i = 0; i < 40 && !document.querySelector('[data-composer-card]'); i++) {
+      for (let i = 0; i < 40 && !document.querySelector(selector); i++) {
         await new Promise(resolve => setTimeout(resolve, 50))
       }
     }
+  }
+
+  async function draftDiagramPrompt(text) {
+    await revealComposer(':is([data-composer-card],[data-composer-seat]) :is([contenteditable="true"],textarea)')
+    if (!await insertTextIntoComposer(text)) throw new Error(t('library.promptUnavailable'))
+    flash(t('library.attached'))
+  }
+
+  async function sendAssets(files) {
+    await revealComposer('[data-composer-card]')
     if (!document.querySelector('[data-composer-card]')) throw new Error(t('library.composer'))
     const watched = composerChanged(1200)
     if (!dropIntoComposer(files) || !await watched) throw new Error(t('send.failed'))
-    flash(t('send.original'))
+    flash(t('library.attached'))
   }
 
   /** Dismiss one local generation placeholder without aborting (used on completion or error dismiss). */
@@ -2113,7 +2125,7 @@ function renderPanel(props) {
     />
     <ReferenceGallery t={t} lang={lang} dark={theme} libraryOpen={libraryOpen}
       canvasRef={canvasBoxRef} apiRef={apiRef} send={sendAssets} readOnly={!showCanvas || claim !== 'free'}
-      target={galleryTarget} visitCase={visitCase} draftRef={draftRef}
+      target={galleryTarget} visitCase={visitCase} draftRef={draftRef} draftDiagramPrompt={draftDiagramPrompt}
       open={galleryOpen} setOpen={setGalleryOpen}
       generate={showCanvas ? preset => draftRef.current?.applyPreset(preset) : null}
       closeLibrary={() => setLibraryOpen(false)} />

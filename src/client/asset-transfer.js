@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { CaptureUpdateAction, exportToBlob, getCommonBounds, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
-import { imageElements } from './diagram.js'
+import { buildDiagram, imageElements } from './diagram.js'
 import { canvasApi } from './api.js'
 
 export function dataUrl(file) {
@@ -13,10 +13,12 @@ export function dataUrl(file) {
 }
 
 export async function loadAsset(item, session) {
+  if (item.diagramSpec) return { elements: buildDiagram(item.diagramSpec, 'light'), files: {}, diagram: true }
   if (item.payload) return item.payload
   const response = await fetch(canvasApi.libraryFile(item.id, session))
   if (!response.ok) throw new Error(item.name)
-  return item.scene ? response.json() : response.blob()
+  if (!item.scene) return response.blob()
+  return { ...await response.json(), diagram: item.diagram }
 }
 
 export async function imageBlob(payload, preview = false) {
@@ -27,9 +29,9 @@ export async function imageBlob(payload, preview = false) {
     if (payload.singleLayer) return (await fetch(file.dataURL)).blob()
   }
   return exportToBlob({
-    elements, files, mimeType: 'image/png', exportPadding: 0,
-    appState: { exportBackground: false, exportWithDarkMode: false, exportScale: preview ? 1 : 2 },
-    ...(preview ? { maxWidthOrHeight: 420 } : {}),
+    elements, files, mimeType: 'image/png', exportPadding: payload.diagram ? 24 : 0,
+    appState: { exportBackground: !!payload.diagram, exportWithDarkMode: false, exportScale: preview ? 1 : 2 },
+    ...(preview ? { maxWidthOrHeight: payload.diagram ? 720 : 420 } : {}),
   })
 }
 
@@ -37,6 +39,12 @@ export function namedImage(name, blob) {
   const ext = blob.type.split('/')[1]?.split('+')[0] || 'png'
   const stem = name.replace(/[\\/:*?"<>|]/g, '_').replace(/\.(png|jpe?g|gif|webp|svg)$/i, '')
   return new File([blob], stem + '.' + ext, { type: blob.type })
+}
+
+export function downloadDiagram(name, { elements, files }) {
+  const scene = { type: 'excalidraw', version: 2, source: 'dsh-excalidraw-canvas', elements, files, appState: {} }
+  const stem = name.replace(/[\\/:*?"<>|]/g, '_').replace(/\.excalidraw$/i, '')
+  download(new File([JSON.stringify(scene)], stem + '.excalidraw', { type: 'application/json' }))
 }
 
 export function download(file) {
@@ -79,7 +87,7 @@ function cloneSelection(payload, libraryId) {
 }
 
 export async function placement(item, payload) {
-  if (!(payload instanceof Blob)) return cloneSelection(payload, item.id)
+  if (!(payload instanceof Blob)) return { ...cloneSelection(payload, item.id), diagram: payload.diagram }
   const dataURL = await dataUrl(payload)
   const img = new Image()
   img.src = dataURL
@@ -103,7 +111,17 @@ export function placeAssets(api, parts, point, { apiRef, canvasRef, readOnly, t 
   }, state)
   const boxes = parts.map(part => getCommonBounds(part.elements))
   const total = boxes.reduce((sum, [left, , right]) => sum + right - left, 0) + (parts.length - 1) * 24
+  const existing = api.getSceneElements()
+  const autoDiagram = !point && parts.some(part => part.diagram)
   let cursor = center.x - total / 2
+  // Respect an explicit drop. A click should leave existing work unobscured.
+  if (autoDiagram && existing.length) {
+    const [left, top, right, bottom] = getCommonBounds(existing)
+    const halfHeight = Math.max(...boxes.map(([, y, , end]) => end - y)) / 2
+    if (cursor < right && cursor + total > left && center.y - halfHeight < bottom && center.y + halfHeight > top) {
+      cursor = right + 96
+    }
+  }
   const added = parts.flatMap((part, i) => {
     const [left, top, right, bottom] = boxes[i]
     const dx = cursor - left
@@ -113,10 +131,18 @@ export function placeAssets(api, parts, point, { apiRef, canvasRef, readOnly, t 
   })
   api.addFiles(parts.flatMap(p => p.files))
   api.updateScene({
-    elements: [...api.getSceneElements(), ...added],
+    elements: [...existing, ...added],
     appState: { selectedElementIds: Object.fromEntries(added.map(el => [el.id, true])), selectedGroupIds: {}, editingGroupId: null },
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   })
+  if (autoDiagram) {
+    const [left, top, right, bottom] = getCommonBounds(added)
+    const fitToContent = (right - left) * state.zoom.value > state.width * .65 ||
+      (bottom - top) * state.zoom.value > state.height * .75
+    if (fitToContent || Math.abs((left + right) / 2 - center.x) > 1) {
+      api.scrollToContent(added, { fitToContent, animate: false })
+    }
+  }
   canvasRef.current?.querySelector('.excalidraw')?.focus({ preventScroll:true })
 }
 

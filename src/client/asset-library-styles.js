@@ -44,6 +44,7 @@ export const LIBRARY_CSS = `
 .dal-card b,.dal-card small { position:absolute;top:6px;right:6px;background:var(--paper);padding:2px 6px;border-radius:5px;color:var(--brand);display:flex;align-items:center;gap:4px }
 .dal-card small { left:6px;right:auto }
 .dal-thumb { display:grid;place-items:center;aspect-ratio:1.35;overflow:hidden;background:var(--surface);width:100% }
+.dal-thumb[data-diagram] { background:white;grid-template-rows:minmax(0,1fr) }
 .dal-thumb img { width:100%;height:100%;object-fit:contain;min-height:0;pointer-events:none }
 .dal-grid article .dal-row { position:absolute;bottom:34px;left:4px;right:4px;background:var(--paper);border-radius:7px;gap:0;justify-content:space-evenly;box-shadow:0 2px 8px #0002;visibility:hidden }
 .dal-grid article .dal-row button { min-width:0;padding:4px;flex:1 }

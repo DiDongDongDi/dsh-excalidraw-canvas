@@ -1,3 +1,4 @@
+import { diagramTemplates } from './diagram-templates.js'
 import { mkdir, readFile, writeFile, rename, readdir, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
@@ -88,11 +89,12 @@ export function createGallery({ ctx, lock, sniff }) {
         const updated = await build(true)
         await save(checked, JSON.stringify(today))
         catalog = Promise.resolve(updated)
-        return request({ action:'list' })
+        return request({ action:'list', lang:input.lang })
       })
     }
     const { items, warnings, unavailable } = await list()
-    if (input.action === 'list') return { items, warnings, unavailable, translator:translationService(ctx).name, bookmarks: await readJson(stars, []) }
+    const templates = diagramTemplates(typeof input.lang === 'string' ? input.lang : 'zh')
+    if (input.action === 'list') return { items: [...items, ...templates], warnings, unavailable, translator:translationService(ctx).name, bookmarks: await readJson(stars, []) }
     if (input.action === 'translate') {
       const entry = items.find(i => i.id === input.id) ?? items.flatMap(i => i.variants).find(v => v.id === input.id)
       if (!entry?.public) fail(403, 'Only public cases can be translated')
@@ -112,7 +114,7 @@ export function createGallery({ ctx, lock, sniff }) {
       return lock(stars, async () => {
         const bookmarks = (await readJson(stars, [])).filter(b => b.id !== input.id)
         if (input.value) {
-          const item = items.find(i => i.id === input.id)
+          const item = items.find(i => i.id === input.id) ?? templates.find(i => i.id === input.id)
           if (!item) fail(404, 'Unknown case')
           bookmarks.unshift({ id: item.id, title: item.title })
         }
