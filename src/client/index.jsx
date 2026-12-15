@@ -18,6 +18,12 @@ import { CanvasIcon } from './icons.jsx'
 import { PANEL_CSS } from './styles.js'
 import { Panel } from './panel.jsx'
 import { NAMESPACE, createTranslate, registerLocale } from './locale.js'
+import {
+  isTransientSurfaceError,
+  readMountedSession,
+  readSessionsById,
+  selectOpenRequestsForMounted,
+} from './open-session.js'
 import { reportToHost } from './report.js'
 
 /**
@@ -328,7 +334,12 @@ function applyPlugin(ctx) {
     const openInCanvas = () => {
       if (address === null) return
       try {
-        ctx.get('sidebarRight')?.openResource?.(address)
+        const sidebar = ctx.get('sidebarRight')
+        if (typeof sidebar?.openResourceIn === 'function' && typeof props.sessionId === 'string' && props.sessionId !== '') {
+          sidebar.openResourceIn(props.sessionId, address)
+        } else {
+          sidebar?.openResource?.(address)
+        }
       } catch (error) {
         reportToHost('viewer-handoff-failed', error, { path: props.path })
       }
@@ -355,12 +366,16 @@ function applyPlugin(ctx) {
       }
       // Hand over once: a tab switch back to this one must not steal focus again.
       if (!handedOver.has(built)) {
-        handedOver.add(built)
-        try {
-          ctx.get('sidebarRight').openResource(built)
-          reportToHost('viewer-handed-over', null, { path: props.path })
-        } catch (error) {
-          reportToHost('viewer-handoff-failed', error, { path: props.path })
+        const sidebar = ctx.get('sidebarRight')
+        const mounted = readMountedSession(sidebar)
+        if (!mounted.supported || mounted.sessionId === props.sessionId) {
+          handedOver.add(built)
+          try {
+            sidebar.openResource(built)
+            reportToHost('viewer-handed-over', null, { path: props.path })
+          } catch (error) {
+            reportToHost('viewer-handoff-failed', error, { path: props.path })
+          }
         }
       }
       return () => { cancelled = true }
@@ -484,40 +499,91 @@ function applyPlugin(ctx) {
     owner.effect(() => {
       let cancelled = false
       let running = false
+      let pendingRequests = []
+      let mountedTimer = null
+
+      const flushOpenRequests = async () => {
+        if (cancelled) return
+        const mounted = readMountedSession(sidebar)
+        const sessionsById = readSessionsById(ctx)
+        const { matched, latest } = selectOpenRequestsForMounted(pendingRequests, handled, mounted, sessionsById)
+        if (latest === null) return
+
+        try {
+          // Opening by address keeps this tab and a file-link tab the same
+          // tab: the sidebar keys a tab by its content address, so naming the
+          // canvas instead would mount a second editor on one document.
+          if (typeof latest.address === 'string' && latest.address !== '') {
+            sidebar.openResource(latest.address)
+            reportToHost('open-ok', null, {
+              name: latest.name,
+              via: 'address',
+              address: latest.address,
+              session: latest.session ?? null,
+              mounted: mounted.sessionId ?? null,
+            })
+          } else {
+            sidebar.openTab(PANEL_KIND, { params: { name: latest.name, session: latest.session ?? null } })
+            reportToHost('open-ok', null, {
+              name: latest.name,
+              via: 'name',
+              session: latest.session ?? null,
+              mounted: mounted.sessionId ?? null,
+            })
+          }
+        } catch (error) {
+          if (isTransientSurfaceError(error)) {
+            reportToHost('open-deferred', error, {
+              name: latest.name,
+              session: latest.session ?? null,
+              mounted: mounted.sessionId ?? null,
+            })
+            return
+          }
+          reportToHost('open-failed', error, { name: latest.name, session: latest.session ?? null })
+        }
+
+        // Only acknowledge requests belonging to the currently mounted session;
+        // requests for background sessions remain queued until that session is active.
+        const matchedIds = matched.map(request => request.id)
+        const matchedSet = new Set(matchedIds)
+        for (const id of matchedIds) handled.add(id)
+        pendingRequests = pendingRequests.filter(request => !matchedSet.has(request.id))
+        try {
+          await canvasApi.ack(
+            { name: latest.name },
+            [],
+            true,
+            matchedIds,
+            latest.session ?? undefined,
+          )
+        } catch {
+          // Host ack failure is benign; handled prevents local re-opening.
+        }
+      }
+
+      const scheduleFlushForMounted = () => {
+        if (cancelled) return
+        if (mountedTimer !== null) clearTimeout(mountedTimer)
+        // Wait a macrotask so React commits the newly selected session's
+        // rightbar seat and adopts its store before opening the tab.
+        mountedTimer = setTimeout(() => {
+          mountedTimer = null
+          void flushOpenRequests()
+        }, 0)
+      }
+
+      const unsubscribeMounted = typeof sidebar?.mounted?.subscribe === 'function'
+        ? sidebar.mounted.subscribe(scheduleFlushForMounted)
+        : null
+
       const timer = setInterval(async () => {
         if (cancelled || running) return
         running = true
         try {
           const payload = await canvasApi.state()
-          const requests = Array.isArray(payload.open) ? payload.open : []
-          const fresh = requests.filter(request => !handled.has(request.id))
-          if (fresh.length > 0) {
-            const latest = fresh[fresh.length - 1]
-            try {
-              // Opening by address keeps this tab and a file-link tab the same
-              // tab: the sidebar keys a tab by its content address, so naming the
-              // canvas instead would mount a second editor on one document.
-              if (typeof latest.address === 'string' && latest.address !== '') {
-                sidebar.openResource(latest.address)
-                reportToHost('open-ok', null, { name: latest.name, via: 'address', address: latest.address })
-              } else {
-                sidebar.openTab(PANEL_KIND, { params: { name: latest.name, session: latest.session ?? null } })
-                reportToHost('open-ok', null, { name: latest.name, via: 'name' })
-              }
-            } catch (error) {
-              reportToHost('open-failed', error, { name: latest.name })
-            }
-            // Acknowledged either way: a request that opened its tab is done, and
-            // one this page cannot open must not be retried on every tick.
-            for (const request of fresh) handled.add(request.id)
-            await canvasApi.ack(
-              { name: latest.name },
-              [],
-              true,
-              fresh.map(request => request.id),
-              latest.session ?? undefined,
-            )
-          }
+          pendingRequests = Array.isArray(payload.open) ? payload.open : []
+          await flushOpenRequests()
         } catch {
           // A closed Host or a restarting page simply retries next tick.
         } finally {
@@ -527,6 +593,8 @@ function applyPlugin(ctx) {
       return () => {
         cancelled = true
         clearInterval(timer)
+        if (mountedTimer !== null) clearTimeout(mountedTimer)
+        if (typeof unsubscribeMounted === 'function') unsubscribeMounted()
       }
     }, 'dsh-excalidraw-canvas: open-request watcher')
   })
