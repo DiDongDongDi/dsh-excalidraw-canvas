@@ -273,13 +273,7 @@ function applyPlugin(ctx) {
         }),
       }, Panel))
 
-      const disposeIcon = slots.inject('sidebar.panellist', () => slots.register({
-        name: 'sidebar.panellist',
-        id: MAIN_PANEL_ID,
-        order: 30,
-        locale: NAMESPACE,
-        label: () => t('panel.title'),
-      }, CanvasPanelIcon))
+      // Left sidebar entry disabled per user preference.
 
       // Official DSH Plugin Settings page (Plugins -> Excalidraw Canvas detail page),
       // plus legacy `settings.plugin.item` for older DSH hosts (<= 0.1.5).
@@ -300,7 +294,7 @@ function applyPlugin(ctx) {
       return () => {
         try {
           disposeMain()
-          disposeIcon()
+          // disposeIcon() removed with sidebar.panellist entry
           disposeBundleConfig()
           disposeLegacySettings()
         } catch {
